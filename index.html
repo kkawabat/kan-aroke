@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kan-aroke</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>Kan-aroke</h1>
+    <p class="sub">Sing along, then see how your pitch, timing and loudness match the original vocal.</p>
+  </header>
+
+  <section class="card" id="setup">
+    <h2>1. Song</h2>
+    <div class="row">
+      <button id="demoBtn" class="secondary">Load demo melody</button>
+      <span class="or">or upload your own</span>
+    </div>
+    <div class="grid2">
+      <label class="file">
+        <span>Backing track (instrumental)</span>
+        <input type="file" id="backingFile" accept="audio/*">
+      </label>
+      <label class="file">
+        <span>Reference vocal (acapella or separated stem)</span>
+        <input type="file" id="vocalFile" accept="audio/*">
+      </label>
+    </div>
+    <p class="hint">Acapellas give the cleanest reference. Separated stems work for any song but can leave bleed that confuses pitch tracking.</p>
+    <div id="songStatus" class="status"></div>
+  </section>
+
+  <section class="card" id="modeCard">
+    <h2>2. Setup</h2>
+    <div class="seg" role="radiogroup" aria-label="Capture mode">
+      <label><input type="radio" name="mode" value="headphones" checked> Headphones <small>recommended</small></label>
+      <label><input type="radio" name="mode" value="speakers"> Speakers + echo cancellation <small>experimental</small></label>
+    </div>
+    <div class="grid2">
+      <label class="slider">Backing volume <input type="range" id="backingVol" min="0" max="1" step="0.01" value="0.8"></label>
+      <label class="slider">Guide vocal volume <input type="range" id="guideVol" min="0" max="1" step="0.01" value="0.25"></label>
+    </div>
+    <p class="hint" id="modeHint">With headphones the mic only hears you, so scores are most accurate. The guide vocal plays in your ears only.</p>
+  </section>
+
+  <section class="card" id="stage">
+    <h2>3. Sing</h2>
+    <canvas id="live" height="220"></canvas>
+    <div class="row">
+      <button id="recBtn" disabled>Start singing</button>
+      <button id="stopBtn" class="secondary" disabled>Stop</button>
+      <span id="clock" class="clock">0:00</span>
+      <span id="liveNote" class="note"></span>
+    </div>
+  </section>
+
+  <section class="card hidden" id="results">
+    <h2>4. Score</h2>
+    <div class="scoreRow">
+      <div class="big"><span id="overall">0</span><small>/100</small></div>
+      <div class="bars">
+        <div class="bar"><span>Pitch</span><div><i id="pitchBar"></i></div><b id="pitchVal"></b></div>
+        <div class="bar"><span>Timing</span><div><i id="timingBar"></i></div><b id="timingVal"></b></div>
+        <div class="bar"><span>Loudness</span><div><i id="loudBar"></i></div><b id="loudVal"></b></div>
+      </div>
+    </div>
+    <p class="hint" id="resultMeta"></p>
+    <h3>Pitch: you vs reference</h3>
+    <canvas id="pitchPlot" height="240"></canvas>
+    <div class="legend"><span class="ref">Reference</span><span class="you">You (aligned)</span></div>
+    <h3>Phrases</h3>
+    <table id="phraseTable"><thead><tr><th>Time</th><th>Pitch</th><th>Avg off</th><th>Timing</th><th>Notes</th></tr></thead><tbody></tbody></table>
+    <div class="row">
+      <button id="playTake" class="secondary">Play my take</button>
+      <button id="playMix" class="secondary">Play take with backing</button>
+      <button id="downloadTake" class="secondary">Download take (WAV)</button>
+    </div>
+  </section>
+
+  <footer>Everything runs in your browser. Nothing is uploaded.</footer>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
