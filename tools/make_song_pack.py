@@ -127,7 +127,7 @@ def refine(orig_mono, kara_mono, start, lag, win=3 * SR, radius=int(0.03 * SR)):
     return fine + lo - start, peak / (np.linalg.norm(seg) * np.linalg.norm(other) + 1e-9)
 
 
-def align(orig_mono, kara_mono):
+def align(orig_mono, kara_mono, hint=None):
     """Find where original t=0 sits in the karaoke track, plus a per-chunk offset curve.
 
     Returns (global lag in samples, rows of (time in original, lag, match 0-1)).
@@ -152,6 +152,8 @@ def align(orig_mono, kara_mono):
     support = [strength[np.abs(rel - r) <= tol].sum() for r in rel]
     anchor_i = int(np.argmax(support))
     anchor = int(rel[anchor_i]) * ENV_HOP
+    if hint is not None:  # offset set by ear in the app: search around it instead
+        anchor = int(hint)
 
     # Per-chunk sample-accurate offsets around the anchor, allowing up to ±1 s of drift/edits
     rows = []
@@ -311,8 +313,18 @@ def build(args):
     if args.karaoke:
         kara = load(fetch(args.karaoke, cache))
         kara_mono = kara.mean(1)
-        lag, rows = align(orig_mono, kara_mono)
+        user_offset = getattr(args, 'offset', None)
+        hint = None if user_offset is None else int(round(user_offset * SR))
+        lag, rows = align(orig_mono, kara_mono, hint)
         offsets_at, info = fit_offsets(rows, lag)
+        if hint is not None:
+            if info['matchStrength'] < 0.15:
+                # Different recordings: the waveform can't be trusted, the ear can.
+                log(f'Waveform match is low ({info["matchStrength"]:.2f}), so using your offset of {user_offset:.2f}s as is')
+                offsets_at = lambda t: np.full(len(t), hint, dtype=float)
+                info.update(offsetSec=round(user_offset, 3), speedPpm=0)
+            elif abs(info['offsetSec'] - user_offset) > 0.03:
+                log(f'Refined your offset {user_offset:.2f}s -> {info["offsetSec"]:.3f}s from the waveforms')
         diag.update(info)
         log(f'Alignment: original t=0 is at {diag["offsetSec"]:.3f}s in the karaoke track'
             f' ({info["inlierChunks"]}/{len(rows)} chunks agree, waveform match {info["matchStrength"]:.2f})')
@@ -366,6 +378,7 @@ def build(args):
         'version': 1,
         'title': args.title,
         'youtubeId': youtube_id(play),
+        'originalId': youtube_id(args.original),
         # Seconds into the played video where the reference contour starts
         'startSec': diag['offsetSec'] if play is args.karaoke else 0.0,
         'hopSec': c['hopSec'],
@@ -378,7 +391,27 @@ def build(args):
     with open(args.out, 'w') as f:
         json.dump(pack, f, separators=(',', ':'))
     log(f'Wrote {args.out}')
+    add_to_index(args.out, pack)
     return pack
+
+
+def add_to_index(out, pack):
+    """List the pack in songs/index.json when it was written into the app's songs folder."""
+    songs = os.path.dirname(os.path.abspath(out))
+    if songs != os.path.join(REPO, 'songs'):
+        return
+    path = os.path.join(songs, 'index.json')
+    try:
+        with open(path) as f:
+            index = json.load(f)
+    except (OSError, ValueError):
+        index = []
+    entry = {'file': os.path.basename(out), 'title': pack['title'],
+             'karaoke': pack['youtubeId'], 'original': pack['originalId']}
+    index = [e for e in index if e.get('file') != entry['file']] + [entry]
+    with open(path, 'w') as f:
+        json.dump(sorted(index, key=lambda e: e['title'].lower()), f, indent=2)
+    print(f'Added to {path}. Commit songs/ to publish it.', file=sys.stderr)
 
 
 def main():
@@ -387,6 +420,8 @@ def main():
     p.add_argument('--karaoke', help='YouTube URL or audio file of the karaoke/instrumental version')
     p.add_argument('--play', choices=['karaoke', 'original'], default='karaoke', help='which video the app plays')
     p.add_argument('--method', choices=['auto', 'subtract', 'demucs'], default='auto')
+    p.add_argument('--offset', type=float, help="seconds into the karaoke video where the original's 0:00 is "
+                   '(from the sync check in the app); used as the starting point for alignment')
     p.add_argument('--title', required=True)
     p.add_argument('--out', help='output JSON (default songs/<slug>.json)')
     p.add_argument('--cache', default=os.path.join(REPO, '.cache'), help='download/scratch folder')

@@ -7,7 +7,8 @@ const noteName = (m) => NOTE_NAMES[((Math.round(m) % 12) + 12) % 12] + (Math.flo
 const state = {
   ctx: null, backing: null, vocal: null, ref: null, refRange: [55, 75],
   take: null, takeRate: 0, result: null, recording: null,
-  source: 'youtube', player: null, videoId: null, ytRef: null, ytRefDur: 0, ytLabel: '',
+  source: 'youtube', player: null, playerId: null, origPlayer: null, origPlayerId: null,
+  ytRef: null, ytRefDur: 0, ytLabel: '', songList: [], sync: null,
 };
 
 // ---------- Audio context + worker helpers ----------
@@ -98,6 +99,7 @@ function setSource(src) {
   $('pane-youtube').classList.toggle('hidden', src !== 'youtube');
   $('pane-files').classList.toggle('hidden', src !== 'files');
   $('ytWrap').classList.toggle('hidden', src !== 'youtube' || !state.player);
+  if (src !== 'youtube') stopSync();
   $('guideCtl').classList.toggle('hidden', src === 'youtube');
   $('backingCtl').classList.toggle('hidden', src === 'youtube');
   state.ref = null; $('recBtn').disabled = true; setStatus(''); drawLive(0, []);
@@ -107,7 +109,8 @@ document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () 
 
 // ---------- YouTube ----------
 const parseYouTubeId = (s) => {
-  const m = String(s).match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([A-Za-z0-9_-]{11})/);
+  s = String(s || '').trim();
+  const m = s.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([A-Za-z0-9_-]{11})/);
   return m ? m[1] : (/^[A-Za-z0-9_-]{11}$/.test(s) ? s : null);
 };
 let ytApi = null;
@@ -120,21 +123,27 @@ function loadYouTubeApi() {
   });
   return ytApi;
 }
-async function setVideo(id) {
-  if (state.videoId === id && state.player) return;
+/** Create or retarget an embedded player; key is 'player' (karaoke, main) or 'origPlayer'. */
+async function setPlayerVideo(key, elId, wrapId, id) {
+  const idKey = key + 'Id';
+  if (state[idKey] === id && state[key]) return;
   await loadYouTubeApi();
-  state.videoId = id;
-  $('ytWrap').classList.remove('hidden');
-  if (state.player) { state.player.cueVideoById(id); return; }
+  state[idKey] = id;
+  $(wrapId).classList.remove('hidden');
+  if (state[key]) { state[key].cueVideoById(id); return; }
   await new Promise((res) => {
-    state.player = new YT.Player('yt', {
+    state[key] = new YT.Player(elId, {
       videoId: id,
       playerVars: { playsinline: 1, rel: 0, modestbranding: 1 },
       events: { onReady: res },
     });
   });
 }
-const ytStart = () => +$('ytStart').value || 0;
+const karaokeId = () => parseYouTubeId($('ytUrl').value);
+const originalId = () => parseYouTubeId($('ytOrigUrl').value);
+const offsetSec = () => +$('ytStart').value || 0;
+/** Seconds into the played video where the reference melody starts. */
+const ytStart = () => (karaokeId() ? offsetSec() : 0);
 
 /** Turn a song pack into a reference contour. */
 function refFromPack(pack) {
@@ -145,25 +154,94 @@ function refFromPack(pack) {
   return { midi, db, n };
 }
 
-async function usePack(pack, label) {
+function usePack(pack, label) {
   state.ytRef = refFromPack(pack);
   state.ytRefDur = state.ytRef.n * HOP_SEC;
-  $('ytStart').value = (pack.startSec || 0).toFixed(2);
   if (pack.youtubeId) $('ytUrl').value = `https://youtu.be/${pack.youtubeId}`;
+  if (pack.originalId) $('ytOrigUrl').value = `https://youtu.be/${pack.originalId}`;
+  $('ytStart').value = (pack.startSec || 0).toFixed(2);
   state.ytLabel = label + (pack.method === 'subtract' ? ' (vocal from karaoke subtraction)' : pack.method === 'demucs' ? ' (vocal from Demucs)' : '');
-  maybeReadyYouTube();
+  return onLinksChange();
 }
 
-async function maybeReadyYouTube() {
+function updatePackCommand() {
+  const k = karaokeId(), o = originalId();
+  const show = !!(k && o) && !state.ytRef;
+  $('packCmd').classList.toggle('hidden', !show);
+  if (!show) return;
+  let title = 'My song';
+  try { title = state.origPlayer?.getVideoData?.().title || title; } catch {}
+  title = title.replace(/["\\$`]/g, '');
+  $('packCmdText').textContent = `python tools/make_song_pack.py --title "${title}" \\\n  --karaoke https://youtu.be/${k} \\\n  --original https://youtu.be/${o} \\\n  --offset ${offsetSec().toFixed(2)}`;
+}
+
+async function onLinksChange() {
   if (state.source !== 'youtube') return;
-  const id = parseYouTubeId($('ytUrl').value.trim());
-  if (!state.ytRef) { setStatus(id ? 'Now pick a song pack or acapella for the reference melody.' : ''); if (id) setVideo(id); return; }
-  if (!id) { setStatus('Add the YouTube link for this song.'); return; }
-  await setVideo(id);
+  const k = karaokeId(), o = originalId();
+  const play = k || o;
+  if (play) await setPlayerVideo('player', 'yt', 'ytWrap', play);
+  if (k && o) await setPlayerVideo('origPlayer', 'ytOrig', 'ytOrigWrap', o);
+  ['syncBoth', 'syncKara', 'syncOrig', 'syncStop'].forEach((b) => ($(b).disabled = !(k && o)));
+  if (!state.ytRef && k && o) {
+    const match = state.songList.find((s) => s.karaoke === k && (!s.original || s.original === o));
+    if (match) return loadSongFile(match.file);
+  }
+  updatePackCommand();
+  if (!state.ytRef) {
+    $('recBtn').disabled = true;
+    setStatus(!play ? '' : k && o ? 'Links set. Line them up by ear with Play both, then load a song pack (or an acapella) for the melody.'
+      : 'Add both links, or load a song pack or acapella for the melody.');
+    return;
+  }
+  if (!play) { setStatus('Add the YouTube link for this song.'); return; }
   setReference(state.ytRef, state.ytRefDur, state.ytLabel ? ` ${state.ytLabel}.` : '');
 }
+const maybeReadyYouTube = onLinksChange;
 
-$('ytUrl').addEventListener('change', maybeReadyYouTube);
+$('ytUrl').addEventListener('change', onLinksChange);
+$('ytOrigUrl').addEventListener('change', onLinksChange);
+document.querySelectorAll('[data-nudge]').forEach((b) => b.addEventListener('click', () => {
+  $('ytStart').value = (offsetSec() + +b.dataset.nudge).toFixed(2);
+  $('ytStart').dispatchEvent(new Event('input'));
+}));
+$('ytStart').addEventListener('input', () => { updatePackCommand(); if (state.sync?.both) resyncOriginal(true); });
+$('copyCmd').addEventListener('click', () => navigator.clipboard?.writeText($('packCmdText').textContent));
+
+// Sync check: play both videos so you can line them up by ear
+function resyncOriginal(force) {
+  const kp = state.player, op = state.origPlayer;
+  if (!kp || !op) return;
+  const want = kp.getCurrentTime() - offsetSec();
+  const diff = op.getCurrentTime() - want;
+  if (force || Math.abs(diff) > 0.12) {
+    if (want < 0) { op.pauseVideo(); op.seekTo(0, true); clearTimeout(state.sync.wait); state.sync.wait = setTimeout(() => op.playVideo(), -want * 1000); }
+    else { op.seekTo(want, true); op.playVideo(); }
+  }
+}
+function stopSync() {
+  if (!state.sync) return;
+  clearInterval(state.sync.timer); clearTimeout(state.sync.wait);
+  state.player?.pauseVideo(); state.origPlayer?.pauseVideo();
+  state.sync = null;
+}
+function startSync(which) {
+  stopSync();
+  const kp = state.player, op = state.origPlayer;
+  const from = Math.max(0, +$('syncFrom').value || 0);
+  state.sync = { both: which === 'both' };
+  if (which !== 'orig') { kp.seekTo(from, true); kp.playVideo(); }
+  if (which === 'orig') { op.seekTo(Math.max(0, from - offsetSec()), true); op.playVideo(); }
+  if (which === 'both') {
+    resyncOriginal(true);
+    // Two separate players drift and buffer independently, so keep nudging the original.
+    state.sync.timer = setInterval(() => { if (kp.getPlayerState() === 1) resyncOriginal(false); }, 1500);
+  }
+}
+$('syncBoth').addEventListener('click', () => startSync('both'));
+$('syncKara').addEventListener('click', () => startSync('kara'));
+$('syncOrig').addEventListener('click', () => startSync('orig'));
+$('syncStop').addEventListener('click', stopSync);
+
 $('refFile').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   if (!file) return;
@@ -174,27 +252,28 @@ $('refFile').addEventListener('change', async (e) => {
       const buf = await audioCtx().decodeAudioData(await file.arrayBuffer());
       state.ytRef = await analyzeVocal(buf);
       state.ytRefDur = buf.duration; state.ytLabel = `Acapella ${file.name}`;
-      maybeReadyYouTube();
+      onLinksChange();
     }
   } catch (err) { setStatus(`Could not read that reference: ${err.message || err}`); }
 });
-$('songSelect').addEventListener('change', async (e) => {
-  if (!e.target.value) return;
+async function loadSongFile(file) {
   try {
     setStatus('Loading song…');
-    const pack = await (await fetch(`songs/${e.target.value}`)).json();
-    await usePack(pack, pack.title || e.target.value);
+    const pack = await (await fetch(`songs/${file}`)).json();
+    $('songSelect').value = file;
+    await usePack(pack, pack.title || file);
   } catch { setStatus('Could not load that song pack.'); }
-});
+}
+$('songSelect').addEventListener('change', (e) => { if (e.target.value) loadSongFile(e.target.value); });
 (async function loadSongList() {
   try {
-    const list = await (await fetch('songs/index.json', { cache: 'no-cache' })).json();
-    for (const s of list) {
+    state.songList = await (await fetch('songs/index.json', { cache: 'no-cache' })).json();
+    for (const s of state.songList) {
       const o = document.createElement('option'); o.value = s.file; o.textContent = s.title;
       $('songSelect').appendChild(o);
     }
-    if (!list.length) $('songSelect').options[0].textContent = 'No song packs yet';
-  } catch { $('songSelect').options[0].textContent = 'No song packs yet'; }
+  } catch { state.songList = []; }
+  if (!state.songList.length) $('songSelect').options[0].textContent = 'No saved songs yet';
 })();
 
 /**
@@ -333,6 +412,7 @@ async function startRecording() {
 async function startYouTubeRecording() {
   const p = state.player;
   if (!p) return;
+  stopSync();
   const startSec = ytStart();
   // Start the video inside the click so mobile browsers allow playback; 3 s lead-in.
   p.seekTo(Math.max(0, startSec - 3), true);

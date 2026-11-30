@@ -64,3 +64,12 @@ code { font-size: 0.85em; background: var(--bg); padding: 1px 5px; border-radius
 .video { position: relative; width: 100%; aspect-ratio: 16 / 9; margin-bottom: 12px; border-radius: 10px; overflow: hidden; background: #000; }
 .video iframe, .video #yt { position: absolute; inset: 0; width: 100%; height: 100%; }
 .video.hidden { display: none; }
+.sync { margin-top: 14px; padding: 12px; border: 1px dashed var(--line); border-radius: 10px; }
+.nudge { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.nudge input { width: 110px !important; text-align: center; }
+button.small2 { padding: 6px 10px; font-size: 0.85rem; }
+.field.from { max-width: 210px; }
+.video.small { max-width: 360px; margin: 12px 0 0; }
+.cmd { margin-top: 12px; }
+.cmd pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow-x: auto; font-size: 0.8rem; white-space: pre-wrap; word-break: break-all; margin: 8px 0; }
+#pane-youtube > .field { margin-top: 12px; }

@@ -23,25 +23,57 @@
 
     <div class="pane" id="pane-youtube">
       <label class="field">
-        <span>Song</span>
+        <span>Saved songs</span>
         <select id="songSelect"><option value="">Choose a song…</option></select>
       </label>
-      <p class="or">or bring your own</p>
+      <p class="or">or set up a new one</p>
       <div class="grid2">
         <label class="field">
-          <span>YouTube link (karaoke or instrumental version)</span>
+          <span>Karaoke version (what plays while you sing)</span>
           <input type="url" id="ytUrl" placeholder="https://youtu.be/…">
         </label>
         <label class="field">
-          <span>Reference: song pack (.json) or acapella audio</span>
-          <input type="file" id="refFile" accept=".json,application/json,audio/*">
+          <span>Original with vocals (the melody you're scored on)</span>
+          <input type="url" id="ytOrigUrl" placeholder="https://youtu.be/…">
         </label>
       </div>
-      <label class="field narrow">
-        <span>Vocal starts at (seconds into the video)</span>
-        <input type="number" id="ytStart" step="0.05" value="0">
+
+      <div class="sync">
+        <div class="syncHead">
+          <label class="field offset">
+            <span>Offset: the original's 0:00 is this many seconds into the karaoke video</span>
+            <div class="nudge">
+              <button class="secondary small2" data-nudge="-0.5">−0.5</button>
+              <button class="secondary small2" data-nudge="-0.05">−0.05</button>
+              <input type="number" id="ytStart" step="0.01" value="0">
+              <button class="secondary small2" data-nudge="0.05">+0.05</button>
+              <button class="secondary small2" data-nudge="0.5">+0.5</button>
+            </div>
+          </label>
+        </div>
+        <div class="row">
+          <label class="field from">
+            <span>Check from (karaoke time, s)</span>
+            <input type="number" id="syncFrom" step="1" value="30" min="0">
+          </label>
+          <button id="syncBoth" class="secondary" disabled>Play both</button>
+          <button id="syncKara" class="secondary" disabled>Karaoke only</button>
+          <button id="syncOrig" class="secondary" disabled>Original only</button>
+          <button id="syncStop" class="secondary" disabled>Stop</button>
+        </div>
+        <div id="ytOrigWrap" class="video small hidden"><div id="ytOrig"></div></div>
+        <p class="hint">Play both and listen with headphones. When the offset is right, the two sound like one song with the singer added. If you hear an echo or doubled drums, nudge the offset until it locks.</p>
+      </div>
+
+      <label class="field">
+        <span>Reference melody: song pack (.json) or acapella audio</span>
+        <input type="file" id="refFile" accept=".json,application/json,audio/*">
       </label>
-      <p class="hint">The browser can't hear a YouTube video's audio, so the melody you're scored against comes from a song pack made once with <code>tools/make_song_pack.py</code>, or from an acapella you upload. If scores feel early or late, nudge the start time.</p>
+      <div id="packCmd" class="cmd hidden">
+        <p class="hint">Your browser can't hear YouTube audio, so it can't pull the melody out of the original itself. Run this once on your computer to make a song pack, then load it above:</p>
+        <pre><code id="packCmdText"></code></pre>
+        <button id="copyCmd" class="secondary small2">Copy command</button>
+      </div>
     </div>
 
     <div class="pane hidden" id="pane-files">

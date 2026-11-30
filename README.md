@@ -31,8 +31,8 @@ python tools/make_song_pack.py --title "Song - Artist" \
 
 It downloads both, lines them up, subtracts the karaoke track from the original to leave the
 vocal, checks whether that actually worked, pitch-tracks the result with the app's own tracker,
-and writes `songs/<slug>.json` (a few hundred KB, no audio). Add the file to `songs/index.json`
-(`[{"file": "<slug>.json", "title": "Song - Artist"}]`) and it shows up in the song picker.
+and writes `songs/<slug>.json` (a few hundred KB, no audio), listed in `songs/index.json`,
+and it shows up in the song picker.
 Listen to `.cache/vocal_preview.wav` to sanity-check the extracted vocal.
 
 **When subtraction works:** the karaoke video is the *official instrumental* from the same master
@@ -42,7 +42,14 @@ a different key, or a different edit. The script detects this (key check, wavefo
 how much instrumental survives in unsung parts) and, with `pip install demucs`, falls back to
 Demucs vocal separation on the original. `--method demucs` forces that.
 
-You can also skip the pack and upload an acapella in the YouTube tab, then set the start time.
+**In the app:** paste the karaoke link and the original link, then use **Play both** with the
+offset nudges until the two lock together by ear (no echo or doubled drums). The app shows the
+exact `make_song_pack.py` command with both links and your offset filled in; the script uses that
+offset as its starting point and refines it from the audio (or keeps yours when the two are
+different recordings). Packs it writes into `songs/` are added to `songs/index.json`
+automatically, and entering the same two links later loads the saved pack.
+
+You can also skip the pack and upload an acapella in the YouTube tab (lined up with the original).
 
 `python tests/subtraction_eval.py` reruns the synthetic stress test of the subtraction.
 
