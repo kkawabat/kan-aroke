@@ -15,21 +15,48 @@
 
   <section class="card" id="setup">
     <h2>1. Song</h2>
-    <div class="row">
-      <button id="demoBtn" class="secondary">Load demo melody</button>
-      <span class="or">or upload your own</span>
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-src="youtube" role="tab">YouTube</button>
+      <button class="tab" data-src="files" role="tab">Audio files</button>
+      <button id="demoBtn" class="secondary small">Load demo melody</button>
     </div>
-    <div class="grid2">
-      <label class="file">
-        <span>Backing track (instrumental)</span>
-        <input type="file" id="backingFile" accept="audio/*">
+
+    <div class="pane" id="pane-youtube">
+      <label class="field">
+        <span>Song</span>
+        <select id="songSelect"><option value="">Choose a song…</option></select>
       </label>
-      <label class="file">
-        <span>Reference vocal (acapella or separated stem)</span>
-        <input type="file" id="vocalFile" accept="audio/*">
+      <p class="or">or bring your own</p>
+      <div class="grid2">
+        <label class="field">
+          <span>YouTube link (karaoke or instrumental version)</span>
+          <input type="url" id="ytUrl" placeholder="https://youtu.be/…">
+        </label>
+        <label class="field">
+          <span>Reference: song pack (.json) or acapella audio</span>
+          <input type="file" id="refFile" accept=".json,application/json,audio/*">
+        </label>
+      </div>
+      <label class="field narrow">
+        <span>Vocal starts at (seconds into the video)</span>
+        <input type="number" id="ytStart" step="0.05" value="0">
       </label>
+      <p class="hint">The browser can't hear a YouTube video's audio, so the melody you're scored against comes from a song pack made once with <code>tools/make_song_pack.py</code>, or from an acapella you upload. If scores feel early or late, nudge the start time.</p>
     </div>
-    <p class="hint">Acapellas give the cleanest reference. Separated stems work for any song but can leave bleed that confuses pitch tracking.</p>
+
+    <div class="pane hidden" id="pane-files">
+      <div class="grid2">
+        <label class="file">
+          <span>Backing track (instrumental)</span>
+          <input type="file" id="backingFile" accept="audio/*">
+        </label>
+        <label class="file">
+          <span>Reference vocal (acapella or separated stem)</span>
+          <input type="file" id="vocalFile" accept="audio/*">
+        </label>
+      </div>
+      <p class="hint">Acapellas give the cleanest reference. Separated stems work for any song but can leave bleed that confuses pitch tracking.</p>
+    </div>
     <div id="songStatus" class="status"></div>
   </section>
 
@@ -40,14 +67,15 @@
       <label><input type="radio" name="mode" value="speakers"> Speakers + echo cancellation <small>experimental</small></label>
     </div>
     <div class="grid2">
-      <label class="slider">Backing volume <input type="range" id="backingVol" min="0" max="1" step="0.01" value="0.8"></label>
-      <label class="slider">Guide vocal volume <input type="range" id="guideVol" min="0" max="1" step="0.01" value="0.25"></label>
+      <label class="slider" id="backingCtl">Backing volume <input type="range" id="backingVol" min="0" max="1" step="0.01" value="0.8"></label>
+      <label class="slider" id="guideCtl">Guide vocal volume <input type="range" id="guideVol" min="0" max="1" step="0.01" value="0.25"></label>
     </div>
-    <p class="hint" id="modeHint">With headphones the mic only hears you, so scores are most accurate. The guide vocal plays in your ears only.</p>
+    <p class="hint" id="modeHint">With headphones the mic only hears you, so scores are most accurate.</p>
   </section>
 
   <section class="card" id="stage">
     <h2>3. Sing</h2>
+    <div id="ytWrap" class="video hidden"><div id="yt"></div></div>
     <canvas id="live" height="220"></canvas>
     <div class="row">
       <button id="recBtn" disabled>Start singing</button>

@@ -7,6 +7,7 @@ const noteName = (m) => NOTE_NAMES[((Math.round(m) % 12) + 12) % 12] + (Math.flo
 const state = {
   ctx: null, backing: null, vocal: null, ref: null, refRange: [55, 75],
   take: null, takeRate: 0, result: null, recording: null,
+  source: 'youtube', player: null, videoId: null, ytRef: null, ytRefDur: 0, ytLabel: '',
 };
 
 // ---------- Audio context + worker helpers ----------
@@ -48,20 +49,30 @@ async function loadFile(input) {
   return audioCtx().decodeAudioData(await file.arrayBuffer());
 }
 
-async function prepareReference() {
-  if (!state.vocal) { setStatus(state.backing ? 'Backing loaded. Now add the reference vocal.' : ''); return; }
-  setStatus('Analyzing reference vocal…');
-  $('recBtn').disabled = true;
-  state.ref = await analyze(mono(state.vocal), state.vocal.sampleRate,
-    (p) => setStatus(`Analyzing reference vocal… ${Math.round(p * 100)}%`));
-  const voiced = Array.from(state.ref.midi).filter((m) => !Number.isNaN(m)).sort((a, b) => a - b);
-  if (voiced.length < 10) { setStatus('Could not find a clear vocal in that file. Try a cleaner acapella.'); return; }
-  state.refRange = [voiced[Math.floor(voiced.length * 0.02)] - 3, voiced[Math.floor(voiced.length * 0.98)] + 3];
-  const dur = Math.max(state.vocal.duration, state.backing?.duration || 0);
-  setStatus(`Ready: ${fmt(dur)} song, vocal range ${noteName(voiced[Math.floor(voiced.length * 0.02)])} to ${noteName(voiced[Math.floor(voiced.length * 0.98)])}.` +
-    (state.backing ? '' : ' (No backing track, so only the guide vocal will play.)'));
+/** Install a reference contour ({midi, db, n}) and report it. */
+function setReference(ref, durationSec, extra = '') {
+  const voiced = Array.from(ref.midi).filter((m) => !Number.isNaN(m)).sort((a, b) => a - b);
+  if (voiced.length < 10) { setStatus('Could not find a clear vocal in that reference. Try a cleaner acapella.'); return false; }
+  const lo = voiced[Math.floor(voiced.length * 0.02)], hi = voiced[Math.floor(voiced.length * 0.98)];
+  state.ref = ref;
+  state.refRange = [lo - 3, hi + 3];
+  setStatus(`Ready: ${fmt(durationSec)} of vocal, range ${noteName(lo)} to ${noteName(hi)}.${extra}`);
   $('recBtn').disabled = false;
   drawLive(0, []);
+  return true;
+}
+
+async function analyzeVocal(buf) {
+  setStatus('Analyzing reference vocal…');
+  $('recBtn').disabled = true;
+  return analyze(mono(buf), buf.sampleRate, (p) => setStatus(`Analyzing reference vocal… ${Math.round(p * 100)}%`));
+}
+
+async function prepareReference() {
+  if (!state.vocal) { setStatus(state.backing ? 'Backing loaded. Now add the reference vocal.' : ''); return; }
+  const ref = await analyzeVocal(state.vocal);
+  setReference(ref, Math.max(state.vocal.duration, state.backing?.duration || 0),
+    state.backing ? '' : ' No backing track, so only the guide vocal will play.');
 }
 
 $('backingFile').addEventListener('change', async (e) => {
@@ -73,18 +84,153 @@ $('vocalFile').addEventListener('change', async (e) => {
   catch { setStatus('Could not decode the vocal file.'); }
 });
 $('demoBtn').addEventListener('click', () => {
+  setSource('files');
   const { vocal, backing } = makeDemoSong(audioCtx());
   state.vocal = vocal; state.backing = backing;
   $('guideVol').value = 0.4;
   prepareReference();
 });
 
+// ---------- Source tabs ----------
+function setSource(src) {
+  state.source = src;
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.src === src));
+  $('pane-youtube').classList.toggle('hidden', src !== 'youtube');
+  $('pane-files').classList.toggle('hidden', src !== 'files');
+  $('ytWrap').classList.toggle('hidden', src !== 'youtube' || !state.player);
+  $('guideCtl').classList.toggle('hidden', src === 'youtube');
+  $('backingCtl').classList.toggle('hidden', src === 'youtube');
+  state.ref = null; $('recBtn').disabled = true; setStatus(''); drawLive(0, []);
+  if (src === 'youtube') maybeReadyYouTube();
+}
+document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => setSource(t.dataset.src)));
+
+// ---------- YouTube ----------
+const parseYouTubeId = (s) => {
+  const m = String(s).match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([A-Za-z0-9_-]{11})/);
+  return m ? m[1] : (/^[A-Za-z0-9_-]{11}$/.test(s) ? s : null);
+};
+let ytApi = null;
+function loadYouTubeApi() {
+  if (!ytApi) ytApi = new Promise((res) => {
+    window.onYouTubeIframeAPIReady = res;
+    const s = document.createElement('script');
+    s.src = 'https://www.youtube.com/iframe_api';
+    document.head.appendChild(s);
+  });
+  return ytApi;
+}
+async function setVideo(id) {
+  if (state.videoId === id && state.player) return;
+  await loadYouTubeApi();
+  state.videoId = id;
+  $('ytWrap').classList.remove('hidden');
+  if (state.player) { state.player.cueVideoById(id); return; }
+  await new Promise((res) => {
+    state.player = new YT.Player('yt', {
+      videoId: id,
+      playerVars: { playsinline: 1, rel: 0, modestbranding: 1 },
+      events: { onReady: res },
+    });
+  });
+}
+const ytStart = () => +$('ytStart').value || 0;
+
+/** Turn a song pack into a reference contour. */
+function refFromPack(pack) {
+  if (Math.abs((pack.hopSec || 0) - HOP_SEC) > 1e-6) throw new Error('Song pack was made with a different frame size.');
+  const n = pack.midi.length;
+  const midi = Float32Array.from(pack.midi, (v) => (v == null ? NaN : v));
+  const db = Float32Array.from(pack.db || new Array(n).fill(-30), (v) => (v == null ? -100 : v));
+  return { midi, db, n };
+}
+
+async function usePack(pack, label) {
+  state.ytRef = refFromPack(pack);
+  state.ytRefDur = state.ytRef.n * HOP_SEC;
+  $('ytStart').value = (pack.startSec || 0).toFixed(2);
+  if (pack.youtubeId) $('ytUrl').value = `https://youtu.be/${pack.youtubeId}`;
+  state.ytLabel = label + (pack.method === 'subtract' ? ' (vocal from karaoke subtraction)' : pack.method === 'demucs' ? ' (vocal from Demucs)' : '');
+  maybeReadyYouTube();
+}
+
+async function maybeReadyYouTube() {
+  if (state.source !== 'youtube') return;
+  const id = parseYouTubeId($('ytUrl').value.trim());
+  if (!state.ytRef) { setStatus(id ? 'Now pick a song pack or acapella for the reference melody.' : ''); if (id) setVideo(id); return; }
+  if (!id) { setStatus('Add the YouTube link for this song.'); return; }
+  await setVideo(id);
+  setReference(state.ytRef, state.ytRefDur, state.ytLabel ? ` ${state.ytLabel}.` : '');
+}
+
+$('ytUrl').addEventListener('change', maybeReadyYouTube);
+$('refFile').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    if (file.name.endsWith('.json') || file.type.includes('json')) {
+      await usePack(JSON.parse(await file.text()), file.name);
+    } else {
+      const buf = await audioCtx().decodeAudioData(await file.arrayBuffer());
+      state.ytRef = await analyzeVocal(buf);
+      state.ytRefDur = buf.duration; state.ytLabel = `Acapella ${file.name}`;
+      maybeReadyYouTube();
+    }
+  } catch (err) { setStatus(`Could not read that reference: ${err.message || err}`); }
+});
+$('songSelect').addEventListener('change', async (e) => {
+  if (!e.target.value) return;
+  try {
+    setStatus('Loading song…');
+    const pack = await (await fetch(`songs/${e.target.value}`)).json();
+    await usePack(pack, pack.title || e.target.value);
+  } catch { setStatus('Could not load that song pack.'); }
+});
+(async function loadSongList() {
+  try {
+    const list = await (await fetch('songs/index.json', { cache: 'no-cache' })).json();
+    for (const s of list) {
+      const o = document.createElement('option'); o.value = s.file; o.textContent = s.title;
+      $('songSelect').appendChild(o);
+    }
+    if (!list.length) $('songSelect').options[0].textContent = 'No song packs yet';
+  } catch { $('songSelect').options[0].textContent = 'No song packs yet'; }
+})();
+
+/**
+ * Place a mic recording onto the reference timeline using (ctxTime, videoTime) samples taken
+ * while the video played. Handles buffering pauses and seeks: each stretch of steady playback
+ * gets its own offset. getCurrentTime() can lag a little, so a high percentile is used.
+ */
+function takeOnTimeline(take, sr, startFrame, map, startSec, durSec) {
+  const out = new Float32Array(Math.ceil(durSec * sr));
+  const segs = [];
+  let cur = null;
+  for (const [c, v] of map) {
+    const k = v - c;
+    if (!cur || Math.abs(k - cur.ks[cur.ks.length - 1]) > 0.25) { cur = { c0: c, c1: c, ks: [] }; segs.push(cur); }
+    cur.ks.push(k); cur.c1 = c;
+  }
+  for (const s of segs) {
+    if (s.ks.length < 5) continue;
+    const ks = s.ks.slice().sort((a, b) => a - b);
+    const k = ks[Math.floor(ks.length * 0.9)];
+    const i0 = Math.max(0, Math.round(s.c0 * sr) - startFrame), i1 = Math.min(take.length, Math.round(s.c1 * sr) - startFrame);
+    const shift = Math.round((k - startSec) * sr) + startFrame; // out index = ctx frame + shift
+    for (let i = i0; i < i1; i++) {
+      const o = i + shift;
+      if (o >= 0 && o < out.length) out[o] = take[i];
+    }
+  }
+  return out;
+}
+
 // ---------- Mode ----------
 const mode = () => document.querySelector('input[name=mode]:checked').value;
 document.querySelectorAll('input[name=mode]').forEach((r) => r.addEventListener('change', () => {
   $('modeHint').textContent = mode() === 'headphones'
-    ? 'With headphones the mic only hears you, so scores are most accurate. The guide vocal plays in your ears only.'
-    : 'The browser tries to cancel the music from the mic. Keep speakers low and close to the screen, and turn the guide vocal down or off, because any leftover vocal gets scored as you.';
+    ? 'With headphones the mic only hears you, so scores are most accurate.'
+    : 'The browser tries to cancel the music from the mic. Keep speakers low and close to the screen, and turn the guide vocal off, because any leftover vocal gets scored as you.';
   if (mode() === 'speakers') $('guideVol').value = 0;
 }));
 
@@ -104,9 +250,7 @@ class Rec extends AudioWorkletProcessor {
 registerProcessor('rec', Rec);`;
 let workletReady = null;
 
-async function startRecording() {
-  const ctx = audioCtx();
-  await ctx.resume();
+async function openMic(ctx) {
   const headphones = mode() === 'headphones';
   let stream;
   try {
@@ -115,23 +259,39 @@ async function startRecording() {
     });
   } catch (err) {
     alertMsg('Microphone access was blocked. Allow it in your browser and try again.');
-    return;
+    return null;
   }
   if (!workletReady) {
     const url = URL.createObjectURL(new Blob([RECORDER_WORKLET], { type: 'application/javascript' }));
     workletReady = ctx.audioWorklet.addModule(url);
   }
   await workletReady;
-
-  const mic = ctx.createMediaStreamSource(stream);
+  const src = ctx.createMediaStreamSource(stream);
   const rec = new AudioWorkletNode(ctx, 'rec', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 });
   const sink = ctx.createGain(); sink.gain.value = 0; // keeps the worklet pulled without echoing the mic
   const analyser = ctx.createAnalyser(); analyser.fftSize = 4096;
-  mic.connect(rec).connect(sink).connect(ctx.destination);
-  mic.connect(analyser);
-
+  src.connect(rec).connect(sink).connect(ctx.destination);
+  src.connect(analyser);
   const chunks = [];
   rec.port.onmessage = (e) => chunks.push(e.data);
+  return { stream, rec, analyser, chunks };
+}
+
+function livePitch(analyser, tbuf, sr) {
+  analyser.getFloatTimeDomainData(tbuf);
+  const x = resample(tbuf, sr);
+  let e = 0; for (let i = 0; i < WIN && i < x.length; i++) e += x[i] * x[i];
+  const db = 10 * Math.log10(e / WIN + 1e-12);
+  if (db > -50 && x.length >= WIN) { const f = yinFrame(x, 0); if (f > 0) return hzToMidi(f); }
+  return NaN;
+}
+
+async function startRecording() {
+  if (state.source === 'youtube') return startYouTubeRecording();
+  const ctx = audioCtx();
+  await ctx.resume();
+  const mic = await openMic(ctx);
+  if (!mic) return;
 
   const sources = [];
   const play = (buf, vol) => {
@@ -140,37 +300,76 @@ async function startRecording() {
     const g = ctx.createGain(); g.gain.value = vol;
     s.connect(g).connect(ctx.destination);
     sources.push({ s, g });
-    return s;
   };
-  const backingSrc = play(state.backing, +$('backingVol').value);
-  const guideSrc = play(state.vocal, +$('guideVol').value);
+  play(state.backing, +$('backingVol').value);
+  play(state.vocal, +$('guideVol').value);
   const startAt = ctx.currentTime + 0.3;
   sources.forEach(({ s }) => s.start(startAt));
   // Account for output + input buffering so the take lines up with what you heard.
   const latency = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
-  rec.port.postMessage({ start: Math.round((startAt + latency) * ctx.sampleRate) });
+  mic.rec.port.postMessage({ start: Math.round((startAt + latency) * ctx.sampleRate) });
 
   const duration = Math.max(state.vocal.duration, state.backing?.duration || 0);
   const trail = [];
-  const r = { ctx, stream, rec, sources, chunks, startAt, duration, analyser, trail, raf: 0, backingSrc, guideSrc };
+  const r = { ...mic, ctx, sources, raf: 0, kind: 'files' };
   state.recording = r;
   $('recBtn').disabled = true; $('stopBtn').disabled = false;
   $('results').classList.add('hidden');
 
-  const tbuf = new Float32Array(analyser.fftSize);
+  const tbuf = new Float32Array(mic.analyser.fftSize);
   const tick = () => {
     const t = ctx.currentTime - startAt;
-    analyser.getFloatTimeDomainData(tbuf);
-    const x = resample(tbuf, ctx.sampleRate);
-    let e = 0; for (let i = 0; i < WIN && i < x.length; i++) e += x[i] * x[i];
-    const db = 10 * Math.log10(e / WIN + 1e-12);
-    let m = NaN;
-    if (db > -50 && x.length >= WIN) { const f = yinFrame(x, 0); if (f > 0) m = hzToMidi(f); }
+    const m = livePitch(mic.analyser, tbuf, ctx.sampleRate);
     if (t >= 0) trail.push([t, m]);
     $('liveNote').textContent = Number.isNaN(m) ? '' : noteName(m);
     $('clock').textContent = `${fmt(Math.max(0, t))} / ${fmt(duration)}`;
     drawLive(t, trail);
     if (t >= duration + 0.5) { stopRecording(); return; }
+    r.raf = requestAnimationFrame(tick);
+  };
+  r.raf = requestAnimationFrame(tick);
+}
+
+async function startYouTubeRecording() {
+  const p = state.player;
+  if (!p) return;
+  const startSec = ytStart();
+  // Start the video inside the click so mobile browsers allow playback; 3 s lead-in.
+  p.seekTo(Math.max(0, startSec - 3), true);
+  p.playVideo();
+  const ctx = audioCtx();
+  await ctx.resume();
+  const mic = await openMic(ctx);
+  if (!mic) { p.pauseVideo(); return; }
+  const startFrame = Math.round((ctx.currentTime + 0.05) * ctx.sampleRate);
+  mic.rec.port.postMessage({ start: startFrame });
+
+  const duration = state.ytRefDur;
+  const map = [], trail = [];
+  const r = { ...mic, ctx, sources: [], raf: 0, kind: 'youtube', map, startFrame, startSec, duration };
+  state.recording = r;
+  $('recBtn').disabled = true; $('stopBtn').disabled = false;
+  $('results').classList.add('hidden');
+
+  const tbuf = new Float32Array(mic.analyser.fftSize);
+  const PLAYING = 1, ENDED = 0;
+  const tick = () => {
+    const now = ctx.currentTime;
+    const st = p.getPlayerState();
+    if (st === PLAYING) map.push([now, p.getCurrentTime()]);
+    // Smooth video clock: recent offset estimate applied to the audio clock
+    let vt = p.getCurrentTime();
+    if (map.length > 5 && st === PLAYING) {
+      const ks = map.slice(-30).map(([c, v]) => v - c).sort((a, b) => a - b);
+      vt = now + ks[Math.floor(ks.length * 0.9)];
+    }
+    const t = vt - startSec;
+    const m = livePitch(mic.analyser, tbuf, ctx.sampleRate);
+    if (t >= 0 && st === PLAYING) trail.push([t, m]);
+    $('liveNote').textContent = Number.isNaN(m) ? '' : noteName(m);
+    $('clock').textContent = t < 0 ? `Starts in ${Math.ceil(-t)}…` : `${fmt(t)} / ${fmt(duration)}`;
+    drawLive(t, trail);
+    if (t >= duration + 0.5 || (st === ENDED && map.length)) { stopRecording(); return; }
     r.raf = requestAnimationFrame(tick);
   };
   r.raf = requestAnimationFrame(tick);
@@ -183,14 +382,16 @@ async function stopRecording() {
   cancelAnimationFrame(r.raf);
   r.rec.port.postMessage({ stop: true });
   r.sources.forEach(({ s }) => { try { s.stop(); } catch {} });
+  if (r.kind === 'youtube') state.player.pauseVideo();
   r.stream.getTracks().forEach((t) => t.stop());
   $('stopBtn').disabled = true;
   $('liveNote').textContent = 'Scoring…';
   await new Promise((res) => setTimeout(res, 150)); // let the last chunks arrive
   const len = r.chunks.reduce((s, c) => s + c.length, 0);
-  const take = new Float32Array(len);
+  let take = new Float32Array(len);
   let o = 0; for (const c of r.chunks) { take.set(c, o); o += c.length; }
-  state.take = take; state.takeRate = r.ctx.sampleRate;
+  if (r.kind === 'youtube') take = takeOnTimeline(take, r.ctx.sampleRate, r.startFrame, r.map, r.startSec, r.duration);
+  state.take = take; state.takeRate = r.ctx.sampleRate; state.takeKind = r.kind;
   if (len < r.ctx.sampleRate) { $('liveNote').textContent = 'Take too short to score.'; $('recBtn').disabled = false; return; }
   const user = await analyze(take, r.ctx.sampleRate);
   state.result = scoreTake(state.ref, user);
@@ -323,7 +524,10 @@ function takeBuffer() {
   return b;
 }
 let playing = [];
-function stopPlayback() { playing.forEach((s) => { try { s.stop(); } catch {} }); playing = []; }
+function stopPlayback() {
+  playing.forEach((s) => { try { s.stop(); } catch {} }); playing = [];
+  if (state.player && !state.recording) state.player.pauseVideo();
+}
 function playBuf(buf, when, vol = 1) {
   const ctx = audioCtx();
   const s = ctx.createBufferSource(); s.buffer = buf;
@@ -335,7 +539,16 @@ $('playTake').addEventListener('click', async () => {
 });
 $('playMix').addEventListener('click', async () => {
   stopPlayback(); const ctx = audioCtx(); await ctx.resume();
-  const t = ctx.currentTime + 0.1, lag = (state.result?.latencyMs || 0) / 1000;
+  const lag = (state.result?.latencyMs || 0) / 1000;
+  if (state.takeKind === 'youtube' && state.player) {
+    // Start the video at the reference start (shifted by your latency), then the take once it plays.
+    const p = state.player;
+    p.seekTo(Math.max(0, ytStart() + lag), true); p.playVideo();
+    const wait = () => (p.getPlayerState() === 1 ? playBuf(takeBuffer(), audioCtx().currentTime) : requestAnimationFrame(wait));
+    wait();
+    return;
+  }
+  const t = ctx.currentTime + 0.1;
   if (state.backing) playBuf(state.backing, t + lag, 0.6);
   playBuf(takeBuffer(), t);
 });
@@ -413,5 +626,6 @@ function makeDemoSong(ctx) {
 
 function fmt(sec) { const s = Math.max(0, Math.round(sec)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
 
-drawLive(0, []);
+setSource('youtube');
 window.addEventListener('resize', () => { if (!state.recording) drawLive(0, []); if (state.result) drawResultPlot(state.result); });
+if (new URLSearchParams(location.search).has('debug')) window.kanaroke = { state, takeOnTimeline };

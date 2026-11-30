@@ -17,11 +17,42 @@ python3 -m http.server 8000   # or: npx serve
 
 Open http://localhost:8000, click **Load demo melody** (or upload a backing track plus an acapella), put on headphones and press **Start singing**.
 
+## Songs from YouTube
+
+The app can play a YouTube video (the karaoke or instrumental version) and score you against a
+**song pack**: the original vocal's pitch contour, lined up to that video. The browser can't read
+a YouTube embed's audio, so packs are made once, offline:
+
+```
+pip install numpy scipy yt-dlp          # plus ffmpeg and node
+python tools/make_song_pack.py --title "Song - Artist" \
+    --original https://youtu.be/ORIGINAL --karaoke https://youtu.be/KARAOKE
+```
+
+It downloads both, lines them up, subtracts the karaoke track from the original to leave the
+vocal, checks whether that actually worked, pitch-tracks the result with the app's own tracker,
+and writes `songs/<slug>.json` (a few hundred KB, no audio). Add the file to `songs/index.json`
+(`[{"file": "<slug>.json", "title": "Song - Artist"}]`) and it shows up in the song picker.
+Listen to `.cache/vocal_preview.wav` to sanity-check the extracted vocal.
+
+**When subtraction works:** the karaoke video is the *official instrumental* from the same master
+(same recording, vocals removed). Volume, EQ and limiting differences are fine.
+**When it doesn't:** karaoke channels that re-record the backing (most "karaoke version" uploads),
+a different key, or a different edit. The script detects this (key check, waveform match, and
+how much instrumental survives in unsung parts) and, with `pip install demucs`, falls back to
+Demucs vocal separation on the original. `--method demucs` forces that.
+
+You can also skip the pack and upload an acapella in the YouTube tab, then set the start time.
+
+`python tests/subtraction_eval.py` reruns the synthetic stress test of the subtraction.
+
 ## Files
 
 - `dsp.js`: YIN pitch tracking, loudness, banded DTW alignment, scoring. No DOM, so it is testable in Node.
 - `worker.js`: runs feature extraction off the main thread.
-- `app.js`: UI, mic capture (AudioWorklet), playback, live pitch view, results, demo song synth.
+- `app.js`: UI, mic capture (AudioWorklet), YouTube embed sync, playback, live pitch view, results, demo song synth.
+- `tools/make_song_pack.py`, `tools/contour.mjs`: offline song pack builder.
+- `songs/`: song packs and `index.json`.
 
 ## How scoring works
 

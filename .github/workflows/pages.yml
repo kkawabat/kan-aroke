@@ -31,6 +31,7 @@ jobs:
         run: |
           mkdir _site
           cp index.html app.js dsp.js worker.js style.css .nojekyll _site/
+          cp -r songs _site/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""Build a Kan-aroke song pack: a reference vocal pitch contour lined up to a YouTube video.
+
+The browser can't read audio from a YouTube embed, so this runs once per song, offline:
+
+  1. Download the original song and its karaoke/instrumental version (yt-dlp), or use local files.
+  2. Line them up (onset cross-correlation), and check for tempo drift, different edits and key changes.
+  3. Subtract the instrumental from the original in the frequency domain. A per-frequency complex
+     gain is fitted every few seconds, which absorbs volume, EQ and small phase differences
+     between the two masters. What's left is the vocal.
+  4. Judge whether the cancellation actually worked. If not, fall back to Demucs (an ML vocal
+     separator) on the original, when it's installed.
+  5. Pitch-track the vocal with the app's own tracker (tools/contour.mjs) and write songs/<slug>.json.
+
+Usage:
+  python tools/make_song_pack.py --title "Song - Artist" \
+      --original https://youtu.be/ORIGINAL --karaoke https://youtu.be/KARAOKE --play karaoke
+
+Requires: ffmpeg, node, `pip install numpy scipy yt-dlp` (and optionally `pip install demucs`).
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+from scipy.signal import stft, istft
+
+SR = 22050
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+
+
+# ---------------------------------------------------------------- loading
+def youtube_id(src):
+    m = re.search(r'(?:v=|youtu\.be/|shorts/|embed/)([A-Za-z0-9_-]{11})', src)
+    return m.group(1) if m else None
+
+
+def fetch(src, cache):
+    """Return a local audio path for a file path or a YouTube URL."""
+    if os.path.exists(src):
+        return src
+    import yt_dlp  # only needed for URLs
+    os.makedirs(cache, exist_ok=True)
+    opts = {'format': 'bestaudio/best', 'outtmpl': os.path.join(cache, '%(id)s.%(ext)s'),
+            'quiet': True, 'noplaylist': True}
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(src, download=True)
+        return ydl.prepare_filename(info)
+
+
+def load(path):
+    """Decode any audio/video file to float32 stereo at SR."""
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', path, '-ac', '2', '-ar', str(SR), '-f', 'f32le', '-'],
+                         check=True, capture_output=True).stdout
+    return np.frombuffer(raw, dtype=np.float32).reshape(-1, 2).astype(np.float64)
+
+
+# ---------------------------------------------------------------- alignment
+ENV_HOP = 256  # 11.6 ms
+
+
+def onset_env(mono):
+    _, _, Z = stft(mono, SR, nperseg=1024, noverlap=1024 - ENV_HOP, boundary=None, padded=False)
+    L = np.log1p(100 * np.abs(Z))
+    flux = np.maximum(0, np.diff(L, axis=1)).sum(0)
+    k = 50
+    flux = flux - np.convolve(flux, np.ones(k) / k, mode='same')
+    return flux / (flux.std() + 1e-9)
+
+
+def band_envs(mono, bands=24):
+    """Log energy in log-spaced bands, each high-passed and normalized: a timbre+rhythm fingerprint."""
+    f, _, Z = stft(mono, SR, nperseg=1024, noverlap=1024 - ENV_HOP, boundary=None, padded=False)
+    P = np.abs(Z) ** 2
+    edges = np.geomspace(60, 8000, bands + 1)
+    E = np.stack([P[(f >= lo) & (f < hi)].sum(0) for lo, hi in zip(edges[:-1], edges[1:])])
+    E = np.log(E + 1e-8)
+    k = 40
+    E = E - np.apply_along_axis(lambda r: np.convolve(r, np.ones(k) / k, mode='same'), 1, E)
+    return E / (E.std(1, keepdims=True) + 1e-9)
+
+
+def multi_best_lag(K, A):
+    """best_lag summed over bands (rows)."""
+    total = None
+    for kr, ar in zip(K, A):
+        lags, c = xcorr(kr, ar)
+        total = c if total is None else total + c
+    i = int(np.argmax(total))
+    return int(lags[i]), float(total[i])
+
+
+def xcorr(a, b):
+    """c[lag] = sum_n a[n + lag] * b[n], for lags in [-(len(b)-1), len(a)-1]; returns (lags, c)."""
+    n = len(a) + len(b) - 1
+    size = 1 << (n - 1).bit_length()
+    c = np.fft.irfft(np.fft.rfft(a, size) * np.conj(np.fft.rfft(b, size)), size)
+    c = np.concatenate([c[-(len(b) - 1):], c[:len(a)]]) if len(b) > 1 else c[:len(a)]
+    return np.arange(-(len(b) - 1), len(a)), c
+
+
+def best_lag(a, b, center=0, radius=None):
+    lags, c = xcorr(a, b)
+    if radius is not None:
+        keep = np.abs(lags - center) <= radius
+        lags, c = lags[keep], c[keep]
+    i = int(np.argmax(c))
+    return int(lags[i]), float(c[i])
+
+
+def refine(orig_mono, kara_mono, start, lag, win=3 * SR, radius=int(0.03 * SR)):
+    """Sample-accurate lag near `lag` for the original window starting at `start`, with a 0-1 match score."""
+    seg = orig_mono[start:start + win]
+    lo = start + lag - radius - 1
+    hi = start + lag + win + radius + 1
+    if len(seg) < win or lo < 0 or hi > len(kara_mono) or not seg.any():
+        return None, 0.0
+    ref = kara_mono[lo:hi]
+    fine, peak = best_lag(ref, seg, center=start + lag - lo, radius=radius)
+    other = ref[fine:fine + win]
+    return fine + lo - start, peak / (np.linalg.norm(seg) * np.linalg.norm(other) + 1e-9)
+
+
+def align(orig_mono, kara_mono):
+    """Find where original t=0 sits in the karaoke track, plus a per-chunk offset curve.
+
+    Returns (global lag in samples, rows of (time in original, lag, match 0-1)).
+    """
+    blur = np.exp(-0.5 * (np.arange(-8, 9) / 3) ** 2)  # ~35 ms, tolerates slight tempo drift
+    eo = np.convolve(onset_env(orig_mono), blur, mode='same')
+    ek = np.convolve(onset_env(kara_mono), blur, mode='same')
+    # Each 15 s piece of the original searches the whole karaoke track on its own, so a small
+    # tempo difference can't smear the match and a repeated chorus can't win by itself.
+    chunk = int(15 * SR / ENV_HOP)
+    Bo, Bk = band_envs(orig_mono), band_envs(kara_mono)
+    votes = []
+    for c0 in range(0, Bo.shape[1] - chunk + 1, chunk // 2):
+        A = Bo[:, c0:c0 + chunk]
+        lag, peak = multi_best_lag(Bk, A)
+        votes.append((lag - c0, peak / ((A ** 2).sum() + 1e-9), c0))
+    # Lag in env frames relative to each chunk's own position
+    rel = np.array([v[0] for v in votes])
+    strength = np.array([v[1] for v in votes])
+    # Cluster: the lag (±60 ms) with the most total strength
+    tol = int(0.06 * SR / ENV_HOP)
+    support = [strength[np.abs(rel - r) <= tol].sum() for r in rel]
+    anchor_i = int(np.argmax(support))
+    anchor = int(rel[anchor_i]) * ENV_HOP
+
+    # Per-chunk sample-accurate offsets around the anchor, allowing up to ±1 s of drift/edits
+    rows = []
+    for t0 in range(0, len(orig_mono) - 3 * SR, 5 * SR):
+        if np.sqrt(np.mean(orig_mono[t0:t0 + 3 * SR] ** 2)) < 1e-3:
+            continue
+        e0 = t0 // ENV_HOP
+        w = int(3 * SR / ENV_HOP)
+        r = int(SR / ENV_HOP)
+        lo = e0 + anchor // ENV_HOP - r
+        if lo < 0 or lo + w + 2 * r > Bk.shape[1]:
+            continue
+        lag_e, _ = multi_best_lag(Bk[:, lo:lo + w + 2 * r], Bo[:, e0:e0 + w])
+        coarse = (lag_e + lo - e0) * ENV_HOP
+        fine, match = refine(orig_mono, kara_mono, t0, coarse)
+        if fine is not None:
+            rows.append((t0 + 1.5 * SR, fine, match))
+    good = [r for r in rows if r[2] > 0.3]
+    global_lag = int(np.median([r[1] for r in good])) if good else anchor  # fallback only
+    return global_lag, rows
+
+
+def fit_offsets(rows, fallback):
+    """Robust straight-line fit of offset vs time (handles constant delay and slight speed
+    differences, ignores chunks that locked onto a repeated bar)."""
+    pts = [(t, o, m) for t, o, m in rows if m > 0.1]
+    info = {'matchStrength': round(float(np.median([r[2] for r in rows])) if rows else 0.0, 2)}
+    if len(pts) < 3:
+        info.update(offsetSec=round(fallback / SR, 3), speedPpm=0, inlierChunks=len(pts))
+        return (lambda t: np.full(len(t), fallback, dtype=float)), info
+    t = np.array([p[0] for p in pts]); o = np.array([p[1] for p in pts], dtype=float)
+    i, j = np.triu_indices(len(t), 1)
+    slope = float(np.median((o[j] - o[i]) / (t[j] - t[i])))  # Theil-Sen
+    icpt = float(np.median(o - slope * t))
+    inl = np.abs(o - (icpt + slope * t)) < 0.03 * SR
+    if inl.sum() >= 3:
+        slope, icpt = np.polyfit(t[inl], o[inl], 1)
+    if abs(slope) < 1e-4:  # under 0.01%: treat as a constant delay
+        icpt, slope = float(np.median(o[inl])) if inl.any() else icpt, 0.0
+    info.update(offsetSec=round(float(icpt) / SR, 3), speedPpm=round(slope * 1e6), inlierChunks=int(inl.sum()))
+    return (lambda tt: icpt + slope * tt), info
+
+
+def key_shift(orig_mono, kara_mono):
+    """Semitone shift that best maps karaoke chroma onto the original's (0 = same key)."""
+    def chroma(x):
+        f, _, Z = stft(x[: 120 * SR], SR, nperseg=4096, noverlap=2048)
+        P = (np.abs(Z) ** 2).sum(1)
+        keep = (f > 60) & (f < 2000)
+        pc = np.round(12 * np.log2(f[keep] / 440)).astype(int) % 12
+        v = np.bincount(pc, weights=P[keep], minlength=12)
+        return v / (np.linalg.norm(v) + 1e-12)
+    a, b = chroma(orig_mono), chroma(kara_mono)
+    scores = [float(np.dot(a, np.roll(b, s))) for s in range(12)]
+    best = int(np.argmax(scores))
+    return (best if best <= 6 else best - 12), scores[0], scores[best]
+
+
+# ---------------------------------------------------------------- subtraction
+NFFT, HOP = 2048, 512
+
+
+def subtract(orig, kara_aligned, block_sec=8.0):
+    """Remove the instrumental from the original.
+
+    Returns (vocal mono, leak_db, present) where present[i] says whether STFT frame i
+    (hop HOP) has clearly more energy than the expected instrumental leftovers.
+    """
+    out = []
+    ratios = []
+    eRs, eBs = [], []
+    for ch in range(2):
+        _, _, O = stft(orig[:, ch], SR, nperseg=NFFT, noverlap=NFFT - HOP)
+        _, _, K = stft(kara_aligned[:, ch], SR, nperseg=NFFT, noverlap=NFFT - HOP)
+        n = min(O.shape[1], K.shape[1])
+        O, K = O[:, :n], K[:, :n]
+        B = max(8, int(block_sec * SR / HOP))
+        R = np.empty_like(O)
+        HK = np.empty_like(O)
+        for s in range(0, n, B // 2):  # 50% overlapping blocks, later block wins on overlap
+            sl = slice(max(0, s - B // 4), min(n, s + B))
+            H = (O[:, sl] * np.conj(K[:, sl])).sum(1) / ((np.abs(K[:, sl]) ** 2).sum(1) + 1e-9)
+            w = slice(s, min(n, s + B // 2))
+            HK[:, w] = H[:, None] * K[:, w]
+            R[:, w] = O[:, w] - HK[:, w]
+        # How much instrumental survives: compare the residual with the instrumental we
+        # subtracted, in the frames where that ratio is lowest. Those are the unsung parts
+        # (intros, breaks), which every real song has a few of.
+        eR = (np.abs(R) ** 2).sum(0)
+        eB = (np.abs(HK) ** 2).sum(0)
+        busy = eB > np.percentile(eB, 30)
+        ratio = eR[busy] / (eB[busy] + 1e-12)
+        leak = np.percentile(ratio, 5) if ratio.size else 1.0
+        ratios.append(leak)
+        eRs.append(eR); eBs.append(eB)
+        # Wiener-style cleanup of what's left of the backing
+        resid_backing = leak * np.abs(HK) ** 2
+        G = np.maximum(0, np.abs(R) ** 2 - 2 * resid_backing) / (np.abs(R) ** 2 + 1e-12)
+        _, v = istft(R * np.sqrt(G), SR, nperseg=NFFT, noverlap=NFFT - HOP)
+        out.append(v[: len(orig)])
+    vocal = (out[0] + out[1]) / 2
+    leak = np.mean(ratios)
+    eR, eB = eRs[0] + eRs[1], eBs[0] + eBs[1]
+    present = eR > 6 * leak * eB + 1e-3 * np.percentile(eR, 99)
+    return vocal, 10 * np.log10(leak + 1e-12), present
+
+
+def warp(kara, offsets_at, n_out):
+    """Resample karaoke onto the original's timeline given offset(t) in samples."""
+    t = np.arange(n_out)
+    src = t + offsets_at(t)
+    idx = np.arange(len(kara))
+    return np.stack([np.interp(src, idx, kara[:, c], left=0, right=0) for c in range(2)], axis=1)
+
+
+# ---------------------------------------------------------------- demucs fallback
+def demucs_vocal(path, cache):
+    if not shutil.which('demucs') and subprocess.run([sys.executable, '-c', 'import demucs'],
+                                                      capture_output=True).returncode != 0:
+        return None
+    out = os.path.join(cache, 'demucs')
+    subprocess.run([sys.executable, '-m', 'demucs', '--two-stems', 'vocals', '-n', 'htdemucs', '-o', out, path],
+                   check=True)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    return load(os.path.join(out, 'htdemucs', stem, 'vocals.wav')).mean(1)
+
+
+# ---------------------------------------------------------------- contour
+def contour(vocal):
+    with tempfile.NamedTemporaryFile(suffix='.f32', delete=False) as f:
+        f.write(vocal.astype(np.float32).tobytes())
+        tmp = f.name
+    try:
+        res = subprocess.run(['node', os.path.join(HERE, 'contour.mjs'), tmp, str(SR)],
+                             check=True, capture_output=True, text=True)
+    finally:
+        os.unlink(tmp)
+    return json.loads(res.stdout)
+
+
+def write_wav(path, x):
+    x = np.clip(x / (np.abs(x).max() + 1e-9) * 0.9, -1, 1)
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'f32le', '-ar', str(SR), '-ac', '1', '-i', '-', path],
+                   input=x.astype(np.float32).tobytes(), check=True)
+
+
+# ---------------------------------------------------------------- main
+def build(args):
+    cache = args.cache
+    os.makedirs(cache, exist_ok=True)
+    log = lambda *a: print(*a, file=sys.stderr)
+    orig_path = fetch(args.original, cache)
+    orig = load(orig_path)
+    orig_mono = orig.mean(1)
+    diag = {}
+    kara_mono = None
+    if args.karaoke:
+        kara = load(fetch(args.karaoke, cache))
+        kara_mono = kara.mean(1)
+        lag, rows = align(orig_mono, kara_mono)
+        offsets_at, info = fit_offsets(rows, lag)
+        diag.update(info)
+        log(f'Alignment: original t=0 is at {diag["offsetSec"]:.3f}s in the karaoke track'
+            f' ({info["inlierChunks"]}/{len(rows)} chunks agree, waveform match {info["matchStrength"]:.2f})')
+        if abs(info['speedPpm']) > 300:
+            log(f'  karaoke runs {info["speedPpm"] / 1e4:+.2f}% faster/slower; compensating')
+        shift, s0, sb = key_shift(orig_mono, kara_mono)
+        diag['keyShift'] = shift
+        if shift:
+            log(f'Key check: karaoke looks {shift:+d} semitones from the original ({s0:.2f} vs {sb:.2f})')
+        aligned = warp(kara, offsets_at, len(orig))
+        vocal, leak_db, present = subtract(orig, aligned)
+        diag['leakDb'] = round(float(leak_db), 1)
+        verdict = 'good' if leak_db < -12 and not shift else 'marginal' if leak_db < -6 and not shift else 'failed'
+        diag['subtraction'] = verdict
+        log(f'Subtraction: instrumental leak ≈ {leak_db:.1f} dB in unsung parts -> {verdict}')
+        method = 'subtract'
+        if verdict == 'failed' and args.method != 'subtract':
+            log('Subtraction failed (probably a re-recorded karaoke version, a different master or key).')
+            dv = demucs_vocal(orig_path, cache)
+            if dv is not None:
+                vocal, method = dv, 'demucs'
+            else:
+                log('Demucs not installed (pip install demucs), keeping the subtraction result.')
+    else:
+        vocal = demucs_vocal(orig_path, cache) if args.method != 'subtract' else None
+        if vocal is None:
+            sys.exit('No --karaoke given and Demucs is not available.')
+        method, diag['offsetSec'] = 'demucs', 0.0
+
+    if args.method == 'demucs' and method != 'demucs':
+        dv = demucs_vocal(orig_path, cache)
+        if dv is None:
+            sys.exit('Demucs requested but not installed: pip install demucs')
+        vocal, method = dv, 'demucs'
+
+    write_wav(os.path.join(cache, 'vocal_preview.wav'), vocal)
+    log(f'Vocal preview written to {os.path.join(cache, "vocal_preview.wav")} (listen to it!)')
+    c = contour(vocal)
+    if method == 'subtract':
+        # Unvoice frames where the "vocal" is really just instrumental leftovers
+        for i in range(len(c['midi'])):
+            k = min(len(present) - 1, int(round(i * c['hopSec'] * SR / HOP)))
+            if not present[max(0, k - 1):k + 2].any():
+                c['midi'][i] = None
+    voiced = sum(m is not None for m in c['midi']) / max(1, len(c['midi']))
+    diag['voicedFraction'] = round(voiced, 2)
+    log(f'Pitch contour: {len(c["midi"])} frames, {voiced:.0%} voiced')
+
+    play = args.karaoke if args.play == 'karaoke' and args.karaoke else args.original
+    pack = {
+        'version': 1,
+        'title': args.title,
+        'youtubeId': youtube_id(play),
+        # Seconds into the played video where the reference contour starts
+        'startSec': diag['offsetSec'] if play is args.karaoke else 0.0,
+        'hopSec': c['hopSec'],
+        'method': method,
+        'diagnostics': diag,
+        'midi': c['midi'],
+        'db': c['db'],
+    }
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    with open(args.out, 'w') as f:
+        json.dump(pack, f, separators=(',', ':'))
+    log(f'Wrote {args.out}')
+    return pack
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--original', required=True, help='YouTube URL or audio file of the original song')
+    p.add_argument('--karaoke', help='YouTube URL or audio file of the karaoke/instrumental version')
+    p.add_argument('--play', choices=['karaoke', 'original'], default='karaoke', help='which video the app plays')
+    p.add_argument('--method', choices=['auto', 'subtract', 'demucs'], default='auto')
+    p.add_argument('--title', required=True)
+    p.add_argument('--out', help='output JSON (default songs/<slug>.json)')
+    p.add_argument('--cache', default=os.path.join(REPO, '.cache'), help='download/scratch folder')
+    args = p.parse_args()
+    if not args.out:
+        slug = re.sub(r'[^a-z0-9]+', '-', args.title.lower()).strip('-')
+        args.out = os.path.join(REPO, 'songs', slug + '.json')
+    build(args)
+
+
+if __name__ == '__main__':
+    main()
