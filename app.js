@@ -159,7 +159,7 @@ function usePack(pack, label) {
   state.ytRefDur = state.ytRef.n * HOP_SEC;
   if (pack.youtubeId) $('ytUrl').value = `https://youtu.be/${pack.youtubeId}`;
   if (pack.originalId) $('ytOrigUrl').value = `https://youtu.be/${pack.originalId}`;
-  $('ytStart').value = (pack.startSec || 0).toFixed(2);
+  $('ytStart').value = String(Math.round((pack.startSec || 0) * 1000) / 1000);
   state.ytLabel = label + (pack.method === 'subtract' ? ' (vocal from karaoke subtraction)' : pack.method === 'demucs' ? ' (vocal from Demucs)' : '');
   return onLinksChange();
 }
@@ -172,7 +172,7 @@ function updatePackCommand() {
   let title = state.cmdTitle || 'My song';
   if (!state.cmdTitle) try { title = state.origPlayer?.getVideoData?.().title || title; } catch {}
   title = title.replace(/["\\$`]/g, '');
-  $('packCmdText').textContent = `python tools/make_song_pack.py --title "${title}" \\\n  --karaoke https://youtu.be/${k} \\\n  --original https://youtu.be/${o} \\\n  --offset ${offsetSec().toFixed(2)}`;
+  $('packCmdText').textContent = `python tools/make_song_pack.py --title "${title}" \\\n  --karaoke https://youtu.be/${k} \\\n  --original https://youtu.be/${o} \\\n  --offset ${offsetSec().toFixed(3)}`;
 }
 
 async function onLinksChange() {
@@ -202,7 +202,7 @@ const onLinkTyped = () => { state.cmdTitle = null; onLinksChange(); };
 $('ytUrl').addEventListener('change', onLinkTyped);
 $('ytOrigUrl').addEventListener('change', onLinkTyped);
 document.querySelectorAll('[data-nudge]').forEach((b) => b.addEventListener('click', () => {
-  $('ytStart').value = (offsetSec() + +b.dataset.nudge).toFixed(2);
+  $('ytStart').value = String(Math.round((offsetSec() + +b.dataset.nudge) * 1000) / 1000);
   $('ytStart').dispatchEvent(new Event('input'));
 }));
 $('ytStart').addEventListener('input', () => { updatePackCommand(); if (state.sync) startSync(state.sync.which); }); // replay from the new offset
