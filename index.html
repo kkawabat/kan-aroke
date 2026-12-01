@@ -52,17 +52,13 @@
           </label>
         </div>
         <div class="row">
-          <label class="field from">
-            <span>Check from (karaoke time, s)</span>
-            <input type="number" id="syncFrom" step="1" value="30" min="0">
-          </label>
           <button id="syncBoth" class="secondary" disabled>Play both</button>
           <button id="syncKara" class="secondary" disabled>Karaoke only</button>
           <button id="syncOrig" class="secondary" disabled>Original only</button>
           <button id="syncStop" class="secondary" disabled>Stop</button>
         </div>
         <div id="ytOrigWrap" class="video small hidden"><div id="ytOrig"></div></div>
-        <p class="hint">Play both and listen with headphones. When the offset is right, the two sound like one song with the singer added. If you hear an echo or doubled drums, nudge the offset until it locks.</p>
+        <p class="hint">Play both starts both videos at the offset (the original from its 0:00). Listen with headphones: when the offset is right, the two sound like one song with the singer added. If you hear an echo or doubled drums, nudge the offset; playback restarts from the new offset each time.</p>
       </div>
 
       <label class="field">

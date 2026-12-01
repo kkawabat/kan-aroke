@@ -205,7 +205,7 @@ document.querySelectorAll('[data-nudge]').forEach((b) => b.addEventListener('cli
   $('ytStart').value = (offsetSec() + +b.dataset.nudge).toFixed(2);
   $('ytStart').dispatchEvent(new Event('input'));
 }));
-$('ytStart').addEventListener('input', () => { updatePackCommand(); if (state.sync?.both) resyncOriginal(true); });
+$('ytStart').addEventListener('input', () => { updatePackCommand(); if (state.sync) startSync(state.sync.which); }); // replay from the new offset
 $('copyCmd').addEventListener('click', () => navigator.clipboard?.writeText($('packCmdText').textContent));
 
 // Sync check: play both videos so you can line them up by ear
@@ -228,8 +228,9 @@ function stopSync() {
 function startSync(which) {
   stopSync();
   const kp = state.player, op = state.origPlayer;
-  const from = Math.max(0, +$('syncFrom').value || 0);
-  state.sync = { both: which === 'both' };
+  // Start where the original's 0:00 falls in the karaoke video (or at 0:00 if the karaoke starts later)
+  const from = Math.max(0, offsetSec());
+  state.sync = { both: which === 'both', which };
   if (which !== 'orig') { kp.seekTo(from, true); kp.playVideo(); }
   if (which === 'orig') { op.seekTo(Math.max(0, from - offsetSec()), true); op.playVideo(); }
   if (which === 'both') {
