@@ -49,6 +49,9 @@ offset as its starting point and refines it from the audio (or keeps yours when 
 different recordings). Packs it writes into `songs/` are added to `songs/index.json`
 automatically, and entering the same two links later loads the saved pack.
 
+To build packs for every preset in one go (offsets included): `python tools/build_presets.py`.
+Install Demucs too (`pip install demucs`), since most karaoke uploads are re-recordings.
+
 `songs/presets.json` lists songs with a karaoke link and an original link (all checked as embeddable). Picking one fills both links; add an `"offset"` once you have synced it.
 
 You can also skip the pack and upload an acapella in the YouTube tab (lined up with the original).
