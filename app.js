@@ -8,7 +8,7 @@ const state = {
   ctx: null, backing: null, vocal: null, ref: null, refRange: [55, 75],
   take: null, takeRate: 0, result: null, recording: null,
   source: 'youtube', player: null, playerId: null, origPlayer: null, origPlayerId: null,
-  ytRef: null, ytRefDur: 0, ytLabel: '', songList: [], sync: null,
+  ytRef: null, ytRefDur: 0, ytLabel: '', songList: [], presets: [], sync: null,
 };
 
 // ---------- Audio context + worker helpers ----------
@@ -169,8 +169,8 @@ function updatePackCommand() {
   const show = !!(k && o) && !state.ytRef;
   $('packCmd').classList.toggle('hidden', !show);
   if (!show) return;
-  let title = 'My song';
-  try { title = state.origPlayer?.getVideoData?.().title || title; } catch {}
+  let title = state.cmdTitle || 'My song';
+  if (!state.cmdTitle) try { title = state.origPlayer?.getVideoData?.().title || title; } catch {}
   title = title.replace(/["\\$`]/g, '');
   $('packCmdText').textContent = `python tools/make_song_pack.py --title "${title}" \\\n  --karaoke https://youtu.be/${k} \\\n  --original https://youtu.be/${o} \\\n  --offset ${offsetSec().toFixed(2)}`;
 }
@@ -198,8 +198,9 @@ async function onLinksChange() {
 }
 const maybeReadyYouTube = onLinksChange;
 
-$('ytUrl').addEventListener('change', onLinksChange);
-$('ytOrigUrl').addEventListener('change', onLinksChange);
+const onLinkTyped = () => { state.cmdTitle = null; onLinksChange(); };
+$('ytUrl').addEventListener('change', onLinkTyped);
+$('ytOrigUrl').addEventListener('change', onLinkTyped);
 document.querySelectorAll('[data-nudge]').forEach((b) => b.addEventListener('click', () => {
   $('ytStart').value = (offsetSec() + +b.dataset.nudge).toFixed(2);
   $('ytStart').dispatchEvent(new Event('input'));
@@ -260,20 +261,43 @@ async function loadSongFile(file) {
   try {
     setStatus('Loading song…');
     const pack = await (await fetch(`songs/${file}`)).json();
-    $('songSelect').value = file;
+    $('songSelect').value = 'pack:' + file;
     await usePack(pack, pack.title || file);
   } catch { setStatus('Could not load that song pack.'); }
 }
-$('songSelect').addEventListener('change', (e) => { if (e.target.value) loadSongFile(e.target.value); });
+
+/** A preset fills in both links (and the offset once someone has synced it). */
+async function usePreset(p) {
+  state.ytRef = null; state.ytLabel = ''; state.cmdTitle = `${p.title} - ${p.artist}`;
+  $('ytUrl').value = `https://youtu.be/${p.karaoke}`;
+  $('ytOrigUrl').value = `https://youtu.be/${p.original}`;
+  $('ytStart').value = (p.offset ?? 0).toFixed(2);
+  await onLinksChange();
+  if (!state.ytRef) {
+    setStatus(`${p.artist} – ${p.title}: links filled in. ${p.offset == null ? 'Line them up with Play both, then' : 'Then'} make a song pack with the command below to start scoring.`);
+  }
+}
+
+$('songSelect').addEventListener('change', (e) => {
+  const v = e.target.value;
+  if (v.startsWith('pack:')) loadSongFile(v.slice(5));
+  else if (v.startsWith('preset:')) usePreset(state.presets[+v.slice(7)]);
+});
 (async function loadSongList() {
-  try {
-    state.songList = await (await fetch('songs/index.json', { cache: 'no-cache' })).json();
-    for (const s of state.songList) {
-      const o = document.createElement('option'); o.value = s.file; o.textContent = s.title;
-      $('songSelect').appendChild(o);
-    }
-  } catch { state.songList = []; }
-  if (!state.songList.length) $('songSelect').options[0].textContent = 'No saved songs yet';
+  const get = async (f) => { try { return await (await fetch(f, { cache: 'no-cache' })).json(); } catch { return []; } };
+  [state.songList, state.presets] = await Promise.all([get('songs/index.json'), get('songs/presets.json')]);
+  const group = (label, items) => {
+    if (!items.length) return;
+    const g = document.createElement('optgroup'); g.label = label;
+    items.forEach(([value, text]) => { const o = document.createElement('option'); o.value = value; o.textContent = text; g.appendChild(o); });
+    $('songSelect').appendChild(g);
+  };
+  const packed = new Set(state.songList.map((s) => s.karaoke));
+  group('Ready to score', state.songList.map((s) => ['pack:' + s.file, s.title]));
+  group('Presets (sync + song pack needed)', state.presets
+    .map((p, i) => [p, i]).filter(([p]) => !packed.has(p.karaoke))
+    .map(([p, i]) => ['preset:' + i, `${p.artist} – ${p.title}`]));
+  if (!state.songList.length && !state.presets.length) $('songSelect').options[0].textContent = 'No songs yet';
 })();
 
 /**

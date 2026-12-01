@@ -49,6 +49,8 @@ offset as its starting point and refines it from the audio (or keeps yours when 
 different recordings). Packs it writes into `songs/` are added to `songs/index.json`
 automatically, and entering the same two links later loads the saved pack.
 
+`songs/presets.json` lists songs with a karaoke link and an original link (all checked as embeddable). Picking one fills both links; add an `"offset"` once you have synced it.
+
 You can also skip the pack and upload an acapella in the YouTube tab (lined up with the original).
 
 `python tests/subtraction_eval.py` reruns the synthetic stress test of the subtraction.
