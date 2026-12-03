@@ -73,3 +73,29 @@ button.small2 { padding: 6px 10px; font-size: 0.85rem; }
 .cmd { margin-top: 12px; }
 .cmd pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow-x: auto; font-size: 0.8rem; white-space: pre-wrap; word-break: break-all; margin: 8px 0; }
 #pane-youtube > .field { margin-top: 12px; }
+
+/* Results: plot + phrase sidebar */
+#results { width: min(1200px, calc(100vw - 32px)); position: relative; left: 50%; transform: translateX(-50%); }
+.resultGrid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 18px; margin-top: 8px; align-items: start; }
+@media (max-width: 900px) { .resultGrid { grid-template-columns: minmax(0, 1fr); } }
+.viewBar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 12px 0 8px; }
+.viewBar h3 { margin: 0; }
+.viewSeg label { padding: 4px 10px; font-size: 0.85rem; }
+.viewSeg input { margin: 0 4px 0 0; accent-color: var(--accent); }
+#pitchPlot { cursor: pointer; }
+.legend .gap::before { background: color-mix(in srgb, var(--warn) 55%, transparent); height: 10px; }
+.legend .extra::before { background: color-mix(in srgb, var(--accent) 35%, transparent); height: 10px; }
+.phraseCol h3 { margin: 12px 0 8px; }
+.phraseList { list-style: none; margin: 0; padding: 0; max-height: 520px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; }
+@media (max-width: 900px) { .phraseList { max-height: 320px; } }
+.phraseList li { padding: 8px 10px; border-bottom: 1px solid var(--line); cursor: pointer; font-size: 0.88rem; border-left: 3px solid transparent; }
+.phraseList li:last-child { border-bottom: 0; }
+.phraseList li:hover { background: color-mix(in srgb, var(--line) 50%, transparent); }
+.phraseList li.active { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.phraseList .top { display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }
+.phraseList .top b { font-weight: 600; }
+.phraseList .meta { color: var(--muted); font-size: 0.8rem; }
+.phraseList .tags span { display: inline-block; padding: 0 7px; border-radius: 99px; background: var(--line); margin: 3px 4px 0 0; font-size: 0.75rem; }
+.phraseList .tags span.ok { background: color-mix(in srgb, var(--good) 20%, transparent); }
+#pitchPlot { height: 260px; }
+#live { height: 220px; }

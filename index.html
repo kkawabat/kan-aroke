@@ -126,11 +126,25 @@
       </div>
     </div>
     <p class="hint" id="resultMeta"></p>
-    <h3>Pitch: you vs reference</h3>
-    <canvas id="pitchPlot" height="240"></canvas>
-    <div class="legend"><span class="ref">Reference</span><span class="you">You (aligned)</span></div>
-    <h3>Phrases</h3>
-    <table id="phraseTable"><thead><tr><th>Time</th><th>Pitch</th><th>Avg off</th><th>Timing</th><th>Notes</th></tr></thead><tbody></tbody></table>
+    <div class="resultGrid">
+      <div class="plotCol">
+        <div class="viewBar">
+          <h3 id="plotTitle">Pitch: you vs the original vocal</h3>
+          <div class="seg viewSeg" role="radiogroup" aria-label="Compare">
+            <label><input type="radio" name="view" value="pitch" checked> Pitch</label>
+            <label><input type="radio" name="view" value="loud"> Loudness</label>
+            <label><input type="radio" name="view" value="voice"> Voice activity</label>
+          </div>
+        </div>
+        <canvas id="pitchPlot" height="260"></canvas>
+        <div class="legend" id="plotLegend"></div>
+        <p class="hint" id="plotHint"></p>
+      </div>
+      <aside class="phraseCol">
+        <h3>Phrases</h3>
+        <ol id="phraseList" class="phraseList"></ol>
+      </aside>
+    </div>
     <div class="row">
       <button id="playTake" class="secondary">Play my take</button>
       <button id="playMix" class="secondary">Play take with backing</button>

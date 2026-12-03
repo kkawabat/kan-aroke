@@ -596,28 +596,105 @@ function drawLive(t, trail) {
   g.beginPath(); g.moveTo(X(t), 0); g.lineTo(X(t), h); g.stroke();
 }
 
-function drawResultPlot(res) {
+const VIEWS = {
+  pitch: { title: 'Pitch: you vs the original vocal', legend: '<span class="ref">Original vocal</span><span class="you">You (aligned)</span>' },
+  loud: { title: 'Loudness: you vs the original vocal', legend: '<span class="ref">Original vocal</span><span class="you">You (aligned)</span>' },
+  voice: { title: 'Voice activity: when you sang vs the original', legend: '<span class="ref">Original sings</span><span class="you">You sing</span><span class="gap">Missed</span><span class="extra">Extra</span>' },
+};
+const resultView = () => document.querySelector('input[name=view]:checked')?.value || 'pitch';
+
+function zscore(arr, mask) {
+  let s = 0, s2 = 0, n = 0;
+  for (let i = 0; i < arr.length; i++) if (mask(i) && Number.isFinite(arr[i])) { s += arr[i]; s2 += arr[i] * arr[i]; n++; }
+  const mu = n ? s / n : 0, sd = n ? Math.sqrt(Math.max(1e-9, s2 / n - mu * mu)) : 1;
+  return Float32Array.from(arr, (v) => (Number.isFinite(v) ? (v - mu) / sd : NaN));
+}
+
+function drawResultPlot(res, playFrame = state.playhead?.frame ?? -1) {
   const c = $('pitchPlot');
   const { g, w, h } = setupCanvas(c);
-  const [lo, hi] = state.refRange;
+  const view = resultView();
   const n = state.ref.n, dur = n * HOP_SEC;
   const X = (i) => (i * HOP_SEC / dur) * w;
-  const Y = (m) => h - ((m - lo) / (hi - lo)) * h;
-  drawPitchAxis(g, w, h, lo, hi);
-  const line = (arr, color, width) => {
+  const refVoiced = (i) => !Number.isNaN(state.ref.midi[i]);
+  // Shade the phrase being played
+  const ph = state.playhead?.phrase;
+  if (ph) {
+    g.fillStyle = cssVar('--accent'); g.globalAlpha = 0.08;
+    g.fillRect(X(ph.startSec / HOP_SEC), 0, X(ph.endSec / HOP_SEC) - X(ph.startSec / HOP_SEC), h);
+    g.globalAlpha = 1;
+  }
+  const line = (arr, Y, color, width) => {
     g.strokeStyle = color; g.lineWidth = width; g.lineCap = 'round'; g.beginPath();
     let pen = false;
     for (let i = 0; i < n; i++) {
-      const m = arr[i];
-      if (Number.isNaN(m)) { pen = false; continue; }
-      if (pen) g.lineTo(X(i), Y(m)); else g.moveTo(X(i), Y(m));
+      const v = arr[i];
+      if (!Number.isFinite(v)) { pen = false; continue; }
+      if (pen) g.lineTo(X(i), Y(v)); else g.moveTo(X(i), Y(v));
       pen = true;
     }
     g.stroke();
   };
-  line(state.ref.midi, cssVar('--ref'), 4);
-  line(res.alignedMidi, cssVar('--you'), 1.5);
+  let hint = '';
+  if (view === 'pitch') {
+    const [lo, hi] = state.refRange;
+    const Y = (m) => h - ((m - lo) / (hi - lo)) * h;
+    drawPitchAxis(g, w, h, lo, hi);
+    line(state.ref.midi, Y, cssVar('--ref'), 4);
+    line(res.alignedMidi, Y, cssVar('--you'), 1.5);
+    hint = 'Your notes are shown in the original\'s octave, so only how sharp or flat you were shows.';
+  } else if (view === 'loud') {
+    // Each line is scaled to its own average over the sung parts, so mic volume doesn't matter:
+    // what counts is that they swell and fade together.
+    const r = zscore(res.refDb, refVoiced), u = zscore(res.alignedDb, refVoiced);
+    const Y = (z) => h / 2 - (Math.max(-3, Math.min(3, z)) / 3) * (h / 2 - 8);
+    g.strokeStyle = cssVar('--line'); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(0, h / 2); g.lineTo(w, h / 2); g.stroke();
+    g.fillStyle = cssVar('--muted'); g.font = '11px system-ui';
+    g.fillText('louder', 4, 14); g.fillText('softer', 4, h - 6);
+    line(r, Y, cssVar('--ref'), 3);
+    line(u, Y, cssVar('--you'), 1.5);
+    hint = 'Both lines are scaled to their own average, so your mic volume doesn\'t matter. They should rise and fall together.';
+  } else {
+    const top = h * 0.22, bot = h * 0.62, bh = h * 0.2;
+    let refN = 0, both = 0, extra = 0, youN = 0;
+    // Draw runs of equal state (one rect per run, so there are no hairline gaps between frames)
+    const runs = (pred, paint) => {
+      let s0 = -1;
+      for (let i = 0; i <= n; i++) {
+        const on = i < n && pred(i);
+        if (on && s0 < 0) s0 = i;
+        if (!on && s0 >= 0) { paint(X(s0), X(i)); s0 = -1; }
+      }
+    };
+    const uvAt = (i) => res.alignedVoiced[i] === 1;
+    for (let i = 0; i < n; i++) {
+      if (refVoiced(i)) { refN++; if (uvAt(i)) both++; }
+      if (uvAt(i)) { youN++; if (!refVoiced(i)) extra++; }
+    }
+    const warn = cssVar('--warn'), acc = cssVar('--accent');
+    g.globalAlpha = 0.3; g.fillStyle = warn;
+    runs((i) => refVoiced(i) && !uvAt(i), (a, b) => g.fillRect(a, 0, b - a, h));
+    g.globalAlpha = 0.18; g.fillStyle = acc;
+    runs((i) => uvAt(i) && !refVoiced(i), (a, b) => g.fillRect(a, 0, b - a, h));
+    g.globalAlpha = 1; g.fillStyle = cssVar('--ref');
+    runs(refVoiced, (a, b) => g.fillRect(a, top, b - a, bh));
+    g.fillStyle = cssVar('--you');
+    runs(uvAt, (a, b) => g.fillRect(a, bot, b - a, bh));
+    g.fillStyle = cssVar('--muted'); g.font = '11px system-ui';
+    g.fillText('Original', 4, top - 4); g.fillText('You', 4, bot - 4);
+    hint = `You sang during ${refN ? Math.round((100 * both) / refN) : 0}% of the original's sung time`
+      + (youN ? `, and ${Math.round((100 * extra) / youN)}% of your singing fell where the original is silent.` : '.');
+  }
+  if (playFrame >= 0) {
+    g.strokeStyle = cssVar('--accent'); g.lineWidth = 2;
+    g.beginPath(); g.moveTo(X(playFrame), 0); g.lineTo(X(playFrame), h); g.stroke();
+  }
+  $('plotTitle').textContent = VIEWS[view].title;
+  $('plotLegend').innerHTML = VIEWS[view].legend;
+  $('plotHint').textContent = hint;
 }
+document.querySelectorAll('input[name=view]').forEach((r) => r.addEventListener('change', () => state.result && drawResultPlot(state.result)));
 
 function showResults(res) {
   $('results').classList.remove('hidden');
@@ -626,17 +703,73 @@ function showResults(res) {
     $(bar).style.width = res[k] + '%'; $(val).textContent = res[k];
   }
   $('resultMeta').textContent = `Detected latency ${res.latencyMs} ms (ignored for scoring). Average timing drift ${res.meanAbsOffsetMs} ms. Weights: pitch 50%, timing 30%, loudness 20%.`;
+  state.playhead = null;
   drawResultPlot(res);
-  const tb = $('phraseTable').querySelector('tbody');
-  tb.innerHTML = '';
-  for (const p of res.phrases) {
-    const tr = document.createElement('tr');
+  const list = $('phraseList');
+  list.innerHTML = '';
+  res.phrases.forEach((p, k) => {
+    const li = document.createElement('li');
     const tags = p.tags.length ? p.tags.map((t) => `<span>${t}</span>`).join('') : '<span class="ok">on point</span>';
     const timing = Math.abs(p.timingMs) < 40 ? 'on time' : p.timingMs > 0 ? `${p.timingMs} ms late` : `${-p.timingMs} ms early`;
-    tr.innerHTML = `<td>${fmt(p.startSec)}</td><td>${p.pitch}</td><td>${p.biasCents > 0 ? '+' : ''}${p.biasCents}¢</td><td>${timing}</td><td class="tags">${tags}</td>`;
-    tb.appendChild(tr);
-  }
+    li.innerHTML = `<div class="top"><b>${fmt(p.startSec)}</b><span>pitch ${p.pitch}</span></div>`
+      + `<div class="meta">${p.biasCents > 0 ? '+' : ''}${p.biasCents}¢ avg · ${timing}</div><div class="tags">${tags}</div>`;
+    li.title = 'Play your take from this phrase';
+    li.addEventListener('click', () => playTakeFrom(p.startSec));
+    li.dataset.k = k;
+    list.appendChild(li);
+  });
   $('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+/** Reference frame that your take is at, for a take time in seconds (follows the DTW match). */
+function refFrameAtTake(sec) {
+  const m = state.result?.match;
+  if (!m) return -1;
+  const j = sec / HOP_SEC;
+  // m is non-decreasing over the matched frames; unmatched (-1) frames only sit at the ends.
+  let first = 0, last = m.length - 1;
+  while (first <= last && m[first] < 0) first++;
+  while (last >= first && m[last] < 0) last--;
+  let lo = first, hi = last, best = -1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (m[mid] <= j) { best = mid; lo = mid + 1; } else hi = mid - 1; }
+  return best;
+}
+/** Take time (seconds) where your singing for reference time `sec` is. */
+function takeTimeAtRef(sec) {
+  const m = state.result?.match;
+  let i = Math.max(0, Math.round(sec / HOP_SEC));
+  while (m && i < m.length && m[i] < 0) i++;
+  return m && i < m.length ? m[i] * HOP_SEC : sec;
+}
+
+function startPlayhead(ctxStart, takeOffset = 0) {
+  stopPlayhead();
+  const ctx = audioCtx(), res = state.result;
+  const items = [...$('phraseList').children];
+  const end = state.take.length / state.takeRate;
+  const tick = () => {
+    const t = ctx.currentTime - ctxStart + takeOffset;
+    if (t > end || !state.playhead) { stopPlayhead(); return; }
+    const frame = refFrameAtTake(Math.max(0, t));
+    const sec = frame * HOP_SEC;
+    const k = res.phrases.findIndex((p) => sec >= p.startSec && sec <= p.endSec + 0.3);
+    if (k !== state.playhead.k) {
+      items.forEach((li) => li.classList.toggle('active', +li.dataset.k === k));
+      if (k >= 0) items[k].scrollIntoView({ block: 'nearest' });
+      state.playhead.k = k;
+    }
+    state.playhead.phrase = k >= 0 ? res.phrases[k] : null;
+    state.playhead.frame = frame;
+    drawResultPlot(res, frame);
+    state.playhead.raf = requestAnimationFrame(tick);
+  };
+  state.playhead = { k: -2, frame: -1, phrase: null, raf: requestAnimationFrame(tick) };
+}
+function stopPlayhead() {
+  if (state.playhead) cancelAnimationFrame(state.playhead.raf);
+  state.playhead = null;
+  [...$('phraseList').children].forEach((li) => li.classList.remove('active'));
+  if (state.result) drawResultPlot(state.result, -1);
 }
 
 // ---------- Playback / export ----------
@@ -649,16 +782,27 @@ function takeBuffer() {
 let playing = [];
 function stopPlayback() {
   playing.forEach((s) => { try { s.stop(); } catch {} }); playing = [];
+  stopPlayhead();
   if (state.player && !state.recording) state.player.pauseVideo();
 }
-function playBuf(buf, when, vol = 1) {
+function playBuf(buf, when, vol = 1, offset = 0) {
   const ctx = audioCtx();
   const s = ctx.createBufferSource(); s.buffer = buf;
   const g = ctx.createGain(); g.gain.value = vol;
-  s.connect(g).connect(ctx.destination); s.start(when); playing.push(s);
+  s.connect(g).connect(ctx.destination); s.start(when, offset); playing.push(s);
 }
-$('playTake').addEventListener('click', async () => {
-  stopPlayback(); await audioCtx().resume(); playBuf(takeBuffer(), 0);
+async function playTakeFrom(refSec) {
+  stopPlayback(); const ctx = audioCtx(); await ctx.resume();
+  const from = Math.max(0, takeTimeAtRef(refSec) - 0.3);
+  const t = ctx.currentTime + 0.05;
+  playBuf(takeBuffer(), t, 1, from);
+  startPlayhead(t, from);
+}
+$('playTake').addEventListener('click', () => playTakeFrom(0));
+$('pitchPlot').addEventListener('click', (e) => {
+  if (!state.result) return;
+  const r = e.currentTarget.getBoundingClientRect();
+  playTakeFrom(((e.clientX - r.left) / r.width) * state.ref.n * HOP_SEC);
 });
 $('playMix').addEventListener('click', async () => {
   stopPlayback(); const ctx = audioCtx(); await ctx.resume();
@@ -667,13 +811,18 @@ $('playMix').addEventListener('click', async () => {
     // Start the video at the reference start (shifted by your latency), then the take once it plays.
     const p = state.player;
     p.seekTo(Math.max(0, ytStart() + lag), true); p.playVideo();
-    const wait = () => (p.getPlayerState() === 1 ? playBuf(takeBuffer(), audioCtx().currentTime) : requestAnimationFrame(wait));
+    const wait = () => {
+      if (p.getPlayerState() !== 1) return requestAnimationFrame(wait);
+      const now = audioCtx().currentTime;
+      playBuf(takeBuffer(), now); startPlayhead(now);
+    };
     wait();
     return;
   }
   const t = ctx.currentTime + 0.1;
   if (state.backing) playBuf(state.backing, t + lag, 0.6);
   playBuf(takeBuffer(), t);
+  startPlayhead(t);
 });
 $('downloadTake').addEventListener('click', () => {
   const blob = encodeWav(state.take, state.takeRate);

@@ -161,9 +161,13 @@ export function dtwAlign(ref, user, { offsetFrames = 0, band = 15 } = {}) {
       D[i * W + k] = best + c;
     }
   }
-  // Free end: best cell on the last reference row
+  // Free end: best cell on the last reference row. If the take stopped early (the band never
+  // reaches the last row), end on the last reference row the take reaches instead.
   let i = N - 1, bestK = -1, bestV = INF;
-  for (let k = 0; k < W; k++) if (D[i * W + k] < bestV) { bestV = D[i * W + k]; bestK = k; }
+  for (; i >= 0 && bestK < 0; i--) {
+    for (let k = 0; k < W; k++) if (D[i * W + k] < bestV) { bestV = D[i * W + k]; bestK = k; }
+  }
+  i++;
   if (bestK < 0) return [];
   let j = lo(i) + bestK;
   const path = [];
@@ -255,6 +259,8 @@ export function scoreTake(ref, user) {
   const lag = offs.length ? offs[offs.length >> 1] : roughLag;
 
   const alignedMidi = new Float32Array(ref.n).fill(NaN);
+  const alignedDb = new Float32Array(ref.n).fill(NaN); // your loudness at each reference frame
+  const alignedVoiced = new Uint8Array(ref.n); // 1 where you were singing (pitch detected)
   const centsErr = new Float32Array(ref.n).fill(NaN);
   const credit = new Float32Array(ref.n).fill(NaN);
   const offsetMs = new Float32Array(ref.n).fill(NaN);
@@ -264,6 +270,8 @@ export function scoreTake(ref, user) {
     const j = match[i];
     if (j < 0) continue;
     offsetMs[i] = (j - i - lag) * HOP_SEC * 1000; // + = late (dragging), - = early (rushing)
+    alignedDb[i] = userSm[j];
+    alignedVoiced[i] = Number.isNaN(user.midi[j]) ? 0 : 1;
     if (Number.isNaN(ref.midi[i])) continue;
     const u = user.midi[j];
     if (Number.isNaN(u)) { credit[i] = 0; continue; }
@@ -324,6 +332,6 @@ export function scoreTake(ref, user) {
     loudness: Math.round(loudnessScore),
     latencyMs: Math.round(lag * HOP_SEC * 1000),
     meanAbsOffsetMs: Math.round(meanAbsOff),
-    phrases, alignedMidi, offsetMs,
+    phrases, alignedMidi, offsetMs, alignedDb, alignedVoiced, refDb: refSm, match,
   };
 }
