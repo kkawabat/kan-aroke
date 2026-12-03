@@ -26,7 +26,7 @@ jobs:
         with:
           node-version: 22
       - name: Scoring tests
-        run: node tests/dsp.test.mjs
+        run: node tests/dsp.test.mjs && node tests/octave.test.mjs
       - name: Collect site files
         run: |
           mkdir _site

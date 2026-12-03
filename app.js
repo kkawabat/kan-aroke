@@ -1,4 +1,4 @@
-import { resample, yinFrame, hzToMidi, scoreTake, HOP_SEC, WIN } from './dsp.js';
+import { resample, yinFrame, hzToMidi, scoreTake, makeOctaveStabilizer, HOP_SEC, WIN } from './dsp.js';
 
 const $ = (id) => document.getElementById(id);
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -421,9 +421,10 @@ async function startRecording() {
   $('results').classList.add('hidden');
 
   const tbuf = new Float32Array(mic.analyser.fftSize);
+  const steady = makeOctaveStabilizer(); // keeps momentary octave slips off the screen
   const tick = () => {
     const t = ctx.currentTime - startAt;
-    const m = livePitch(mic.analyser, tbuf, ctx.sampleRate);
+    const m = steady(ctx.currentTime, livePitch(mic.analyser, tbuf, ctx.sampleRate));
     if (t >= 0) trail.push([t, m]);
     $('liveNote').textContent = Number.isNaN(m) ? '' : noteName(m);
     $('clock').textContent = `${fmt(Math.max(0, t))} / ${fmt(duration)}`;
@@ -457,6 +458,7 @@ async function startYouTubeRecording() {
   $('results').classList.add('hidden');
 
   const tbuf = new Float32Array(mic.analyser.fftSize);
+  const steady = makeOctaveStabilizer(); // keeps momentary octave slips off the screen
   const PLAYING = 1, ENDED = 0;
   const tick = () => {
     const now = ctx.currentTime;
@@ -469,7 +471,7 @@ async function startYouTubeRecording() {
       vt = now + ks[Math.floor(ks.length * 0.9)];
     }
     const t = vt - startSec;
-    const m = livePitch(mic.analyser, tbuf, ctx.sampleRate);
+    const m = steady(ctx.currentTime, livePitch(mic.analyser, tbuf, ctx.sampleRate));
     if (t >= 0 && st === PLAYING) trail.push([t, m]);
     $('liveNote').textContent = Number.isNaN(m) ? '' : noteName(m);
     $('clock').textContent = t < 0 ? `Starts in ${Math.ceil(-t)}…` : `${fmt(t)} / ${fmt(duration)}`;

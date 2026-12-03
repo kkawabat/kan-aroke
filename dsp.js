@@ -90,6 +90,7 @@ export function extractFeatures(samples, srcRate, onProgress) {
     if (onProgress && i % 500 === 0) onProgress(i / n);
   }
   cleanContour(midi);
+  fixOctaveJumps(midi);
   return { midi, db, n };
 }
 
@@ -105,6 +106,61 @@ function cleanContour(midi) {
     w.sort((a, b) => a - b);
     midi[i] = w[w.length >> 1];
   }
+}
+
+/**
+ * Undo the tracker's octave slips. Pitch trackers sometimes lock onto the 2nd harmonic (or half
+ * the pitch) for a moment, which shows up as a short run of frames almost exactly 12 semitones
+ * away from the pitch on both sides. Such runs are moved back into their neighbours' octave.
+ * A run that lasts longer than maxFrames (160 ms by default) is kept as a real octave leap.
+ */
+export function fixOctaveJumps(midi, maxFrames = 8) {
+  const n = midi.length;
+  const runs = [];
+  let start = -1;
+  for (let i = 0; i <= n; i++) {
+    const v = i < n ? midi[i] : NaN;
+    const continues = start >= 0 && !Number.isNaN(v) && Math.abs(v - midi[i - 1]) < 1.5;
+    if (start >= 0 && !continues) { runs.push([start, i - 1]); start = -1; }
+    if (start < 0 && !Number.isNaN(v)) start = i;
+  }
+  const med = (a, b) => { const x = Array.from(midi.subarray(a, b + 1)).sort((p, q) => p - q); return x[x.length >> 1]; };
+  for (let r = 0; r < runs.length; r++) {
+    const [a, b] = runs[r];
+    const len = b - a + 1;
+    if (len > maxFrames) continue;
+    const m = med(a, b);
+    const ks = [];
+    const prev = runs[r - 1], next = runs[r + 1];
+    // Neighbours must be close in time and longer (more trustworthy) than the slip
+    if (prev && a - prev[1] <= 3 && prev[1] - prev[0] + 1 > len) ks.push(m - midi[prev[1]]);
+    if (next && next[0] - b <= 3 && next[1] - next[0] + 1 > len) ks.push(m - midi[next[0]]);
+    if (!ks.length) continue;
+    const k = Math.round(ks[0] / 12);
+    if (k === 0) continue;
+    if (!ks.every((d) => Math.round(d / 12) === k && Math.abs(d - 12 * k) < 1.5)) continue;
+    for (let i = a; i <= b; i++) midi[i] -= 12 * k;
+  }
+  return midi;
+}
+
+/**
+ * Live version for the pitch shown while singing: a sudden jump of about an octave is held in the
+ * previous octave until it has lasted holdSec, so a momentary slip never flickers on screen.
+ */
+export function makeOctaveStabilizer(holdSec = 0.16) {
+  let last = NaN, lastT = -Infinity, pendingK = 0, pendingSince = 0;
+  return (t, m) => {
+    if (Number.isNaN(m)) return m;
+    if (Number.isNaN(last) || t - lastT > 0.15) { last = m; lastT = t; pendingK = 0; return m; }
+    const k = Math.round((m - last) / 12);
+    if (k !== 0 && Math.abs(m - last - 12 * k) < 1.5) {
+      if (pendingK !== k) { pendingK = k; pendingSince = t; }
+      if (t - pendingSince < holdSec) { lastT = t; return m - 12 * k; } // looks like a slip: hold
+    }
+    pendingK = 0; last = m; lastT = t;
+    return m;
+  };
 }
 
 /** Smallest pitch difference in semitones allowing octave errors: in [-6, 6]. */
