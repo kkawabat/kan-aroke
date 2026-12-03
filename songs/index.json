@@ -1,1 +1,86 @@
-[]
+[
+  {
+    "file": "bad-guy-billie-eilish.json",
+    "title": "bad guy - Billie Eilish",
+    "karaoke": "HoGhi8yxNwk",
+    "original": "DyDfgMOUjCI"
+  },
+  {
+    "file": "bohemian-rhapsody-queen.json",
+    "title": "Bohemian Rhapsody - Queen",
+    "karaoke": "xyF04rAhHaQ",
+    "original": "fJ9rUzIMcZQ"
+  },
+  {
+    "file": "don-t-stop-believin-journey.json",
+    "title": "Don't Stop Believin' - Journey",
+    "karaoke": "gzsSSqAN-jI",
+    "original": "1k8craCGpgs"
+  },
+  {
+    "file": "drivers-license-olivia-rodrigo.json",
+    "title": "drivers license - Olivia Rodrigo",
+    "karaoke": "CGxeY4_9reU",
+    "original": "ZmDBbnmKpqQ"
+  },
+  {
+    "file": "i-wanna-dance-with-somebody-whitney-houston.json",
+    "title": "I Wanna Dance With Somebody - Whitney Houston",
+    "karaoke": "QMmc5ed_cgY",
+    "original": "eH3giaIzONA"
+  },
+  {
+    "file": "just-the-way-you-are-bruno-mars.json",
+    "title": "Just The Way You Are - Bruno Mars",
+    "karaoke": "DIC1AzEgnnw",
+    "original": "LjhCEhWiKXk"
+  },
+  {
+    "file": "livin-on-a-prayer-bon-jovi.json",
+    "title": "Livin' On A Prayer - Bon Jovi",
+    "karaoke": "oVAyWQHzHJI",
+    "original": "lDK9QqIzhwk"
+  },
+  {
+    "file": "mr-brightside-the-killers.json",
+    "title": "Mr. Brightside - The Killers",
+    "karaoke": "NvZyU7ij_bs",
+    "original": "gGdGFtwCNBE"
+  },
+  {
+    "file": "perfect-ed-sheeran.json",
+    "title": "Perfect - Ed Sheeran",
+    "karaoke": "CgrGd6oZXSs",
+    "original": "2Vv-BfVoq4g"
+  },
+  {
+    "file": "shake-it-off-taylor-swift.json",
+    "title": "Shake It Off - Taylor Swift",
+    "karaoke": "tCqNQdQDyU4",
+    "original": "k4iLtp2y1ts"
+  },
+  {
+    "file": "someone-like-you-adele.json",
+    "title": "Someone Like You - Adele",
+    "karaoke": "rMSQwIp4Jg8",
+    "original": "hLQl3WQQoQ0"
+  },
+  {
+    "file": "someone-you-loved-lewis-capaldi.json",
+    "title": "Someone You Loved - Lewis Capaldi",
+    "karaoke": "Kj_nPo0L4jQ",
+    "original": "xrcMgO2fgpA"
+  },
+  {
+    "file": "yellow-coldplay.json",
+    "title": "Yellow - Coldplay",
+    "karaoke": "r6ri_bVHAkA",
+    "original": "yKNxeF4KMsY"
+  },
+  {
+    "file": "your-song-elton-john.json",
+    "title": "Your Song - Elton John",
+    "karaoke": "s2XQ76mFwno",
+    "original": "KgNT7VLLYcw"
+  }
+]
