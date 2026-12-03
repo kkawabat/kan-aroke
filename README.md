@@ -90,6 +90,8 @@ synthetic re-recordings (other tempo, key, intro, a cut chorus); it should stay 
 
 ## Tests
 
+Pitch tracking keeps every YIN dip as a candidate (plus an implied octave either side) and picks one path with Viterbi, charging for any move faster than a voice can make (about 100 semitones per second, so 2 per 20 ms frame). A one-frame octave spike pays that twice and loses; a held octave leap pays once and stays. `node tests/pitchtrack.test.mjs` checks both.
+
 `node tests/dsp.test.mjs` scores synthetic singers (on pitch, late, sharp, flat, octave down, wrong melody, silence) and prints the results.
 
 ## Deploy

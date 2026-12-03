@@ -27,10 +27,9 @@ export function resample(input, srcRate, dstRate = FEATURE_SR) {
   return out;
 }
 
-/** YIN pitch estimate for one frame. Returns Hz, or 0 if unvoiced. */
-export function yinFrame(buf, offset, sr = FEATURE_SR) {
+/** Cumulative mean normalized difference function (YIN steps 1-3) for one frame. */
+function cmndf(buf, offset, sr) {
   const W = WIN / 2;
-  const tauMin = Math.floor(sr / MAX_F0);
   const tauMax = Math.min(Math.ceil(sr / MIN_F0), W);
   const d = new Float32Array(tauMax + 1);
   for (let tau = 1; tau <= tauMax; tau++) {
@@ -41,13 +40,28 @@ export function yinFrame(buf, offset, sr = FEATURE_SR) {
     }
     d[tau] = sum;
   }
-  // Cumulative mean normalized difference
   let running = 0;
   d[0] = 1;
   for (let tau = 1; tau <= tauMax; tau++) {
     running += d[tau];
     d[tau] = running > 0 ? (d[tau] * tau) / running : 1;
   }
+  return d;
+}
+
+function refineTau(d, tau) {
+  if (tau > 1 && tau < d.length - 1) {
+    const a = d[tau - 1], b = d[tau], c = d[tau + 1];
+    const denom = a + c - 2 * b;
+    if (denom !== 0) return tau + (a - c) / (2 * denom);
+  }
+  return tau;
+}
+
+/** YIN pitch estimate for one frame. Returns Hz, or 0 if unvoiced. */
+export function yinFrame(buf, offset, sr = FEATURE_SR) {
+  const d = cmndf(buf, offset, sr);
+  const tauMin = Math.floor(sr / MAX_F0), tauMax = d.length - 1;
   let tau = -1;
   for (let t = tauMin; t <= tauMax; t++) {
     if (d[t] < YIN_THRESHOLD) {
@@ -56,15 +70,43 @@ export function yinFrame(buf, offset, sr = FEATURE_SR) {
       break;
     }
   }
-  if (tau < 0) return 0;
-  // Parabolic interpolation
-  let better = tau;
-  if (tau > 1 && tau < tauMax) {
-    const a = d[tau - 1], b = d[tau], c = d[tau + 1];
-    const denom = a + c - 2 * b;
-    if (denom !== 0) better = tau + (a - c) / (2 * denom);
+  return tau < 0 ? 0 : sr / refineTau(d, tau);
+}
+
+const CAND_THRESHOLD = 0.4;
+const NOT_PICK_COST = 0.25;
+const IMPLIED_COST = 0.4;
+const MIN_MIDI = 69 + 12 * Math.log2(MIN_F0 / 440), MAX_MIDI = 69 + 12 * Math.log2(MAX_F0 / 440);
+/**
+ * All plausible pitches in a frame: every CMNDF dip below CAND_THRESHOLD, as
+ * [{ midi, cost }] where cost is the dip depth (0 = perfectly periodic). YIN's octave errors are
+ * a second dip winning on one frame, so keeping the alternatives lets the tracker pick a smooth path.
+ */
+export function yinCandidates(buf, offset, sr = FEATURE_SR) {
+  const d = cmndf(buf, offset, sr);
+  const tauMin = Math.floor(sr / MAX_F0), tauMax = d.length - 1;
+  const out = [];
+  let pick = -1; // YIN's own choice: the first dip under the threshold
+  for (let t = Math.max(2, tauMin); t < tauMax; t++) {
+    if (d[t] < CAND_THRESHOLD && d[t] <= d[t - 1] && d[t] < d[t + 1]) {
+      if (pick < 0 && d[t] < YIN_THRESHOLD) pick = out.length;
+      out.push({ midi: hzToMidi(sr / refineTau(d, t)), cost: d[t] });
+    }
   }
-  return sr / better;
+  // Multiples of the period dip almost as deep as the period itself, so depth alone can't tell an
+  // octave apart. YIN's first-dip rule usually can; keep it as the default and make every other
+  // candidate cost extra, so only continuity with the neighbouring frames can overrule it.
+  out.forEach((c, k) => { if (k !== pick) c.cost += NOT_PICK_COST; });
+  // When the period itself is masked (vocal fry, a harmony or instrument bleeding in), the frame
+  // may not even have a dip at the true pitch. Offer an octave either side of each dip as an
+  // implied candidate, so continuity can carry the line through a short masked stretch.
+  const real = out.slice();
+  for (const c of real) for (const k of [12, -12]) {
+    const m = c.midi + k;
+    if (m < MIN_MIDI || m > MAX_MIDI || real.some((r) => Math.abs(r.midi - m) < 0.5)) continue;
+    out.push({ midi: m, cost: c.cost + IMPLIED_COST });
+  }
+  return out;
 }
 
 export const hzToMidi = (hz) => 69 + 12 * Math.log2(hz / 440);
@@ -76,21 +118,80 @@ export const hzToMidi = (hz) => 69 + 12 * Math.log2(hz / 440);
 export function extractFeatures(samples, srcRate, onProgress) {
   const x = resample(samples, srcRate);
   const n = Math.max(0, Math.floor((x.length - WIN) / HOP) + 1);
-  const midi = new Float32Array(n);
+  const midi = new Float32Array(n).fill(NaN);
   const db = new Float32Array(n);
+  const cands = new Array(n);
   for (let i = 0; i < n; i++) {
     const off = i * HOP;
     let e = 0;
     for (let j = 0; j < WIN; j++) e += x[off + j] * x[off + j];
     const rmsDb = 10 * Math.log10(e / WIN + 1e-12);
     db[i] = rmsDb;
-    if (rmsDb < SILENCE_DB) { midi[i] = NaN; continue; }
-    const f0 = yinFrame(x, off);
-    midi[i] = f0 > 0 ? hzToMidi(f0) : NaN;
     if (onProgress && i % 500 === 0) onProgress(i / n);
+    if (rmsDb < SILENCE_DB) { cands[i] = null; continue; }
+    const c = yinCandidates(x, off);
+    // Voiced when some dip passes YIN's usual threshold (same voicing rule as before)
+    cands[i] = c.some((k) => k.cost < YIN_THRESHOLD) ? c : null;
   }
+  trackPitch(cands, midi);
   cleanContour(midi);
   return { midi, db, n };
+}
+
+// How fast a voice can move. Singers glide or leap at up to roughly 50-100 semitones per second
+// (an octave leap takes ~100-200 ms; very fast, trained runs approach the top of that range), so
+// within one 20 ms frame anything beyond ~2 semitones is suspicious, and a full octave in one
+// frame (600 st/s) is not something a larynx does: that's the tracker grabbing the wrong dip.
+export const MAX_SLEW_ST_PER_SEC = 100;
+const SLEW_FREE = MAX_SLEW_ST_PER_SEC * HOP_SEC; // 2 st per frame without penalty
+const SLEW_COST = 0.12; // per semitone beyond that, in dip-depth units (a 1-frame octave jump ~1.2)
+const MAX_GAP = 10; // unvoiced frames bridged by one path (200 ms)
+
+/**
+ * Choose one candidate per voiced frame by Viterbi: cost = dip depth + a penalty for moving faster
+ * than a voice can. A real leap is still allowed (paid once), but a one-frame octave spike that
+ * comes straight back pays twice and loses to the smooth path. Writes midi in place.
+ */
+export function trackPitch(cands, midi) {
+  const n = cands.length;
+  let i = 0;
+  while (i < n) {
+    if (!cands[i] || !cands[i].length) { i++; continue; }
+    // A segment: voiced frames with gaps of at most MAX_GAP
+    const frames = [];
+    let j = i, gap = 0;
+    while (j < n && gap <= MAX_GAP) {
+      if (cands[j] && cands[j].length) { frames.push(j); gap = 0; } else gap++;
+      j++;
+    }
+    const cost = [Float64Array.from(cands[frames[0]], (c) => c.cost)];
+    const back = [null];
+    for (let f = 1; f < frames.length; f++) {
+      const prev = cands[frames[f - 1]], cur = cands[frames[f]];
+      const free = SLEW_FREE * (frames[f] - frames[f - 1]);
+      const pc = cost[f - 1];
+      const cc = new Float64Array(cur.length), bb = new Int32Array(cur.length);
+      for (let a = 0; a < cur.length; a++) {
+        let best = Infinity, arg = 0;
+        for (let b = 0; b < prev.length; b++) {
+          const jump = Math.abs(cur[a].midi - prev[b].midi);
+          const v = pc[b] + SLEW_COST * Math.max(0, jump - free);
+          if (v < best) { best = v; arg = b; }
+        }
+        cc[a] = best + cur[a].cost; bb[a] = arg;
+      }
+      cost.push(cc); back.push(bb);
+    }
+    let k = 0;
+    const last = cost[cost.length - 1];
+    for (let a = 1; a < last.length; a++) if (last[a] < last[k]) k = a;
+    for (let f = frames.length - 1; f >= 0; f--) {
+      midi[frames[f]] = cands[frames[f]][k].midi;
+      if (f > 0) k = back[f][k];
+    }
+    i = j;
+  }
+  return midi;
 }
 
 /** Median-smooth pitch and drop isolated voiced blips (<3 frames) and octave spikes. */
