@@ -1,16 +1,16 @@
 [
-  {"artist": "Adele", "title": "Someone Like You", "karaoke": "rMSQwIp4Jg8", "original": "hLQl3WQQoQ0", "offset": 11.049},
+  {"artist": "Adele", "title": "Someone Like You", "karaoke": "rMSQwIp4Jg8", "original": "hLQl3WQQoQ0", "offset": 11.019},
   {"artist": "Billie Eilish", "title": "bad guy", "karaoke": "HoGhi8yxNwk", "original": "DyDfgMOUjCI", "offset": -13.992},
-  {"artist": "Bon Jovi", "title": "Livin' On A Prayer", "karaoke": "oVAyWQHzHJI", "original": "lDK9QqIzhwk", "offset": 2.052},
-  {"artist": "Bruno Mars", "title": "Just The Way You Are", "karaoke": "DIC1AzEgnnw", "original": "LjhCEhWiKXk", "offset": -7.293},
-  {"artist": "Coldplay", "title": "Yellow", "karaoke": "r6ri_bVHAkA", "original": "yKNxeF4KMsY", "offset": 0.596},
+  {"artist": "Bon Jovi", "title": "Livin' On A Prayer", "karaoke": "oVAyWQHzHJI", "original": "lDK9QqIzhwk", "offset": 2.06},
+  {"artist": "Bruno Mars", "title": "Just The Way You Are", "karaoke": "DIC1AzEgnnw", "original": "LjhCEhWiKXk", "offset": 48.112},
+  {"artist": "Coldplay", "title": "Yellow", "karaoke": "r6ri_bVHAkA", "original": "yKNxeF4KMsY", "offset": -1.779},
   {"artist": "Ed Sheeran", "title": "Perfect", "karaoke": "CgrGd6oZXSs", "original": "2Vv-BfVoq4g", "offset": -10.218},
-  {"artist": "Elton John", "title": "Your Song", "karaoke": "s2XQ76mFwno", "original": "KgNT7VLLYcw", "offset": -17.427},
-  {"artist": "Journey", "title": "Don't Stop Believin'", "karaoke": "gzsSSqAN-jI", "original": "1k8craCGpgs", "offset": 3.9},
-  {"artist": "Lewis Capaldi", "title": "Someone You Loved", "karaoke": "Kj_nPo0L4jQ", "original": "xrcMgO2fgpA", "offset": -1.363},
-  {"artist": "Olivia Rodrigo", "title": "drivers license", "karaoke": "CGxeY4_9reU", "original": "ZmDBbnmKpqQ", "offset": 5.71},
-  {"artist": "Queen", "title": "Bohemian Rhapsody", "karaoke": "xyF04rAhHaQ", "original": "fJ9rUzIMcZQ", "offset": -74.188},
-  {"artist": "Taylor Swift", "title": "Shake It Off", "karaoke": "tCqNQdQDyU4", "original": "k4iLtp2y1ts", "offset": -83.409},
-  {"artist": "The Killers", "title": "Mr. Brightside", "karaoke": "NvZyU7ij_bs", "original": "gGdGFtwCNBE", "offset": 1.423},
-  {"artist": "Whitney Houston", "title": "I Wanna Dance With Somebody", "karaoke": "QMmc5ed_cgY", "original": "eH3giaIzONA", "offset": -15.855}
+  {"artist": "Elton John", "title": "Your Song", "karaoke": "s2XQ76mFwno", "original": "KgNT7VLLYcw", "offset": 5.182},
+  {"artist": "Journey", "title": "Don't Stop Believin'", "karaoke": "gzsSSqAN-jI", "original": "1k8craCGpgs", "offset": 3.924},
+  {"artist": "Lewis Capaldi", "title": "Someone You Loved", "karaoke": "Kj_nPo0L4jQ", "original": "xrcMgO2fgpA", "offset": 4.406},
+  {"artist": "Olivia Rodrigo", "title": "drivers license", "karaoke": "CGxeY4_9reU", "original": "ZmDBbnmKpqQ", "offset": 7.279},
+  {"artist": "Queen", "title": "Bohemian Rhapsody", "karaoke": "xyF04rAhHaQ", "original": "fJ9rUzIMcZQ", "offset": -50.55},
+  {"artist": "Taylor Swift", "title": "Shake It Off", "karaoke": "tCqNQdQDyU4", "original": "k4iLtp2y1ts", "offset": 12.618},
+  {"artist": "The Killers", "title": "Mr. Brightside", "karaoke": "NvZyU7ij_bs", "original": "gGdGFtwCNBE", "offset": 1.449},
+  {"artist": "Whitney Houston", "title": "I Wanna Dance With Somebody", "karaoke": "QMmc5ed_cgY", "original": "eH3giaIzONA", "offset": -15.795}
 ]
