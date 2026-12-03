@@ -58,6 +58,15 @@ You can also skip the pack and upload an acapella in the YouTube tab (lined up w
 
 `python tests/subtraction_eval.py` reruns the synthetic stress test of the subtraction.
 
+**Re-recorded karaoke** (most karaoke channels) can't be lined up by waveform, and beat-level
+fingerprints repeat every beat, so they can land a beat or a bar off. For those the script takes
+the vocal from Demucs and aligns the karaoke to the original's instrumental stem by **chords**:
+DTW over chroma sequences of the whole song (trying all 12 keys), then a nudge of at most 0.2 s
+to where the drum onsets line up, fitted as one steady tempo wherever the song isn't edited.
+The vocal contour is mapped onto the karaoke's own timing, and the pack's `syncMap` lets
+"Play both" follow small tempo differences. `python tests/alignment_eval.py` checks this on
+synthetic re-recordings (other tempo, key, intro, a cut chorus); it should stay within ~20 ms.
+
 ## Files
 
 - `dsp.js`: YIN pitch tracking, loudness, banded DTW alignment, scoring. No DOM, so it is testable in Node.

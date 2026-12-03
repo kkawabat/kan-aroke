@@ -8,7 +8,7 @@ const state = {
   ctx: null, backing: null, vocal: null, ref: null, refRange: [55, 75],
   take: null, takeRate: 0, result: null, recording: null,
   source: 'youtube', player: null, playerId: null, origPlayer: null, origPlayerId: null,
-  ytRef: null, ytRefDur: 0, ytLabel: '', songList: [], presets: [], sync: null,
+  ytRef: null, ytRefDur: 0, ytLabel: '', songList: [], presets: [], sync: null, syncMap: null, packStart: 0,
 };
 
 // ---------- Audio context + worker helpers ----------
@@ -156,6 +156,7 @@ function refFromPack(pack) {
 
 function usePack(pack, label) {
   state.ytRef = refFromPack(pack);
+  state.syncMap = pack.syncMap || null; state.packStart = pack.startSec || 0;
   state.ytRefDur = state.ytRef.n * HOP_SEC;
   if (pack.youtubeId) $('ytUrl').value = `https://youtu.be/${pack.youtubeId}`;
   if (pack.originalId) $('ytOrigUrl').value = `https://youtu.be/${pack.originalId}`;
@@ -209,10 +210,23 @@ $('ytStart').addEventListener('input', () => { updatePackCommand(); if (state.sy
 $('copyCmd').addEventListener('click', () => navigator.clipboard?.writeText($('packCmdText').textContent));
 
 // Sync check: play both videos so you can line them up by ear
+/** Original-video time matching karaoke time k. Packs for re-recorded karaoke carry a time map
+ *  (tempo can differ slightly); nudging the offset shifts that map. */
+function origTimeAt(k) {
+  const m = state.ytRef && state.syncMap;
+  if (!m || m.length < 2) return k - offsetSec();
+  const kk = k - (offsetSec() - state.packStart);
+  let lo = 0, hi = m.length - 1;
+  if (kk <= m[0][0]) return m[0][1] + (kk - m[0][0]);
+  if (kk >= m[hi][0]) return m[hi][1] + (kk - m[hi][0]);
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (m[mid][0] <= kk) lo = mid; else hi = mid; }
+  const f = (kk - m[lo][0]) / (m[hi][0] - m[lo][0] || 1);
+  return m[lo][1] + f * (m[hi][1] - m[lo][1]);
+}
 function resyncOriginal(force) {
   const kp = state.player, op = state.origPlayer;
   if (!kp || !op) return;
-  const want = kp.getCurrentTime() - offsetSec();
+  const want = origTimeAt(kp.getCurrentTime());
   const diff = op.getCurrentTime() - want;
   if (force || Math.abs(diff) > 0.12) {
     if (want < 0) { op.pauseVideo(); op.seekTo(0, true); clearTimeout(state.sync.wait); state.sync.wait = setTimeout(() => op.playVideo(), -want * 1000); }
@@ -220,9 +234,10 @@ function resyncOriginal(force) {
   }
 }
 function stopSync() {
-  if (!state.sync) return;
-  clearInterval(state.sync.timer); clearTimeout(state.sync.wait);
-  state.player?.pauseVideo(); state.origPlayer?.pauseVideo();
+  // Always pause both: either video may have been started from its own controls.
+  if (state.sync) { clearInterval(state.sync.timer); clearTimeout(state.sync.wait); }
+  try { state.player?.pauseVideo(); } catch {}
+  try { state.origPlayer?.pauseVideo(); } catch {}
   state.sync = null;
 }
 function startSync(which) {
@@ -232,7 +247,10 @@ function startSync(which) {
   const from = Math.max(0, offsetSec());
   state.sync = { both: which === 'both', which };
   if (which !== 'orig') { kp.seekTo(from, true); kp.playVideo(); }
-  if (which === 'orig') { op.seekTo(Math.max(0, from - offsetSec()), true); op.playVideo(); }
+  if (which === 'orig') { op.seekTo(Math.max(0, origTimeAt(from)), true); op.playVideo(); }
+  // The YouTube iframe can ignore a pause sent while it is seeking/buffering, so re-send it.
+  const silent = which === 'kara' ? op : which === 'orig' ? kp : null;
+  if (silent) [0, 300, 1000].forEach((ms) => setTimeout(() => { if (state.sync?.which === which) silent.pauseVideo(); }, ms));
   if (which === 'both') {
     resyncOriginal(true);
     // Two separate players drift and buffer independently, so keep nudging the original.
@@ -252,7 +270,7 @@ $('refFile').addEventListener('change', async (e) => {
       await usePack(JSON.parse(await file.text()), file.name);
     } else {
       const buf = await audioCtx().decodeAudioData(await file.arrayBuffer());
-      state.ytRef = await analyzeVocal(buf);
+      state.ytRef = await analyzeVocal(buf); state.syncMap = null;
       state.ytRefDur = buf.duration; state.ytLabel = `Acapella ${file.name}`;
       onLinksChange();
     }
@@ -269,7 +287,7 @@ async function loadSongFile(file) {
 
 /** A preset fills in both links (and the offset once someone has synced it). */
 async function usePreset(p) {
-  state.ytRef = null; state.ytLabel = ''; state.cmdTitle = `${p.title} - ${p.artist}`;
+  state.ytRef = null; state.syncMap = null; state.ytLabel = ''; state.cmdTitle = `${p.title} - ${p.artist}`;
   $('ytUrl').value = `https://youtu.be/${p.karaoke}`;
   $('ytOrigUrl').value = `https://youtu.be/${p.original}`;
   $('ytStart').value = (p.offset ?? 0).toFixed(2);

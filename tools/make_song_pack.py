@@ -4,7 +4,9 @@
 The browser can't read audio from a YouTube embed, so this runs once per song, offline:
 
   1. Download the original song and its karaoke/instrumental version (yt-dlp), or use local files.
-  2. Line them up (onset cross-correlation), and check for tempo drift, different edits and key changes.
+  2. Line them up. Same-master instrumentals: onset fingerprints + waveform cross-correlation.
+     Re-recorded karaoke: DTW over chord (chroma) sequences, any key, then a beat-level nudge
+     from onset envelopes; the vocal contour is mapped onto the karaoke's own timing.
   3. Subtract the instrumental from the original in the frequency domain. A per-frequency complex
      gain is fitted every few seconds, which absorbs volume, EQ and small phase differences
      between the two masters. What's left is the vocal.
@@ -197,6 +199,169 @@ def fit_offsets(rows, fallback):
     return (lambda tt: icpt + slope * tt), info
 
 
+# ------------------------------------------------- alignment for re-recorded karaoke
+# A karaoke channel's re-recording shares the song's chords and structure with the original
+# but not its waveform, and its tempo can differ slightly. Beat-level fingerprints repeat every
+# beat/bar, so they can lock on a beat or a bar off. Chords change more slowly and the whole
+# progression of the song is unique, so align the chroma (pitch-class energy) sequences with
+# DTW over the entire song, then nudge each region to the nearest beat with onset envelopes.
+CH_HOP = 2048  # 93 ms
+
+
+def chroma_seq(mono, shift=0):
+    """12 x frames chroma, L2-normalized per frame; quiet frames are zero. shift rolls pitch classes."""
+    f, _, Z = stft(mono, SR, nperseg=8192, noverlap=8192 - CH_HOP, boundary=None, padded=False)
+    keep = (f > 55) & (f < 2000)
+    pc = np.round(12 * np.log2(f[keep] / 440)).astype(int) % 12
+    M = np.zeros((12, keep.sum())); M[pc, np.arange(keep.sum())] = 1
+    P = np.abs(Z[keep]) ** 2
+    C = np.sqrt(M @ P)
+    # light smoothing over ~0.3 s so passing notes matter less than chords
+    C = np.apply_along_axis(lambda r: np.convolve(r, np.ones(3) / 3, mode='same'), 1, C)
+    energy = P.sum(0)
+    C = np.roll(C, shift, axis=0)
+    C = C / (np.linalg.norm(C, axis=0, keepdims=True) + 1e-12)
+    C[:, energy < 1e-4 * np.percentile(energy, 95)] = 0
+    return C
+
+
+def local_dtw(S):
+    """Best-scoring monotone path through similarity matrix S (orig x kara), free start and end
+    on both sides (so extra intros/outros are skipped). Steps (1,1), (1,2), (2,1) keep the local
+    tempo ratio between 1/2 and 2. Returns (path as array of (i, j), total score)."""
+    n, m = S.shape
+    B = np.zeros((n, m), dtype=np.int8)  # 0 start, 1 diag, 2 skip kara, 3 skip orig
+    neg = np.full(m, -np.inf)
+    prev1, prev2 = np.zeros(m), np.zeros(m)
+    best, end = -np.inf, (0, 0)
+    for i in range(n):
+        d = np.concatenate([[-np.inf], prev1[:-1]]) if i > 0 else neg
+        k = np.concatenate([[-np.inf, -np.inf], prev1[:-2]]) if i > 0 else neg
+        o = np.concatenate([[-np.inf], prev2[:-1]]) if i > 1 else neg
+        cand = np.stack([np.zeros(m), d, k, o])
+        b = cand.argmax(0)
+        row = S[i] + cand[b, np.arange(m)]
+        B[i] = b
+        jm = int(row.argmax())
+        if row[jm] > best:
+            best, end = float(row[jm]), (i, jm)
+        prev2, prev1 = prev1, row
+    i, j = end
+    path = []
+    while True:
+        path.append((i, j))
+        b = B[i, j]
+        if b == 0:
+            break
+        i, j = (i - 1, j - 1) if b == 1 else (i - 1, j - 2) if b == 2 else (i - 2, j - 1)
+    return np.array(path[::-1]), best
+
+
+def chroma_align(orig_mono, kara_mono, log=lambda *a: None):
+    """Map original time -> karaoke time for a re-recorded karaoke.
+
+    Returns (t_orig seconds, t_kara seconds, info) as monotone arrays, or (None, None, info)."""
+    Co = chroma_seq(orig_mono)
+    hop = CH_HOP / SR
+
+    def score_for(shift, step):
+        Ck = chroma_seq(kara_mono, shift)
+        a, b = Co[:, ::step], Ck[:, ::step]
+        S = a.T @ b
+        live = (np.abs(a).sum(0) > 0)[:, None] & (np.abs(b).sum(0) > 0)[None, :]
+        mu, sd = S[live].mean(), S[live].std() + 1e-9
+        Z = np.where(live, (S - mu) / sd - 1.0, -1.0)  # matched chords score well above typical pairs
+        path, best = local_dtw(Z)
+        return path, best, Ck, (mu, sd)
+
+    # Which key? Mean chroma confuses a key with its fifth, so let the whole-song alignment decide.
+    scores = []
+    for sh in range(12):
+        _, best, _, _ = score_for(sh, 4)
+        scores.append(best)
+    shift = int(np.argmax(scores))
+    path, best, Ck, (mu, sd) = score_for(shift, 1)
+    to, tk = path[:, 0] * hop, path[:, 1] * hop
+    sims = (Co[:, path[:, 0]] * Ck[:, path[:, 1]]).sum(0)
+    info = {'keyShift': shift if shift <= 6 else shift - 12, 'chordMatch': round(float(np.median(sims)), 2),
+            'alignedSec': round(float(to[-1] - to[0]), 1)}
+    # Smooth: the offset (tk - to) is piecewise near-linear; a 6 s running median removes DTW jitter.
+    w = max(1, int(6 / hop))
+    off = tk - to
+    sm = np.array([np.median(off[max(0, q - w // 2):q + w // 2 + 1]) for q in range(len(off))])
+    t_orig = np.arange(to[0], to[-1], 1.0)
+    off1 = np.interp(t_orig, to, sm)
+    off1 = beat_refine(orig_mono, kara_mono, t_orig, off1)
+    t_kara = t_orig + off1
+    t_kara = np.maximum.accumulate(t_kara)  # keep it monotone
+    span = to[-1] - to[0]
+    info['offsetSec'] = round(float(t_kara[0] - t_orig[0]), 3)
+    if len(t_orig) > 2:
+        info['speedPpm'] = round(float(np.polyfit(t_orig, t_kara - t_orig, 1)[0] * 1e6))
+    log(f'Chord alignment: key {info["keyShift"]:+d}, chord match {info["chordMatch"]:.2f} over {span:.0f}s')
+    return t_orig, t_kara, info
+
+
+def beat_refine(orig_mono, kara_mono, t_orig, off, win=6.0, radius=0.2):
+    """Nudge the chord-level offset curve (seconds) to where the onsets line up, within ±radius
+    (under half a beat up to ~150 BPM, so it can't jump to a neighbouring beat)."""
+    eo, ek = onset_env(orig_mono), onset_env(kara_mono)
+    fr = SR / ENV_HOP
+    w, r = int(win * fr), int(radius * fr)
+    pts_t, pts_o = [], []
+    for t0 in np.arange(t_orig[0], t_orig[-1] - win, win / 2):
+        o0 = float(np.interp(t0 + win / 2, t_orig, off))
+        a0 = int(t0 * fr)
+        b0 = int((t0 + o0) * fr) - r
+        if a0 < 0 or b0 < 0 or a0 + w > len(eo) or b0 + w + 2 * r > len(ek):
+            continue
+        A = eo[a0:a0 + w]
+        Bk = ek[b0:b0 + w + 2 * r]
+        c = np.array([np.dot(A, Bk[q:q + w]) for q in range(2 * r + 1)])
+        c /= (np.linalg.norm(A) * np.sqrt(np.convolve(Bk ** 2, np.ones(w), 'valid')) + 1e-9)
+        q = int(np.argmax(c))
+        if c[q] > 0.2 and c[q] - np.median(c) > 0.1 and 0 < q < 2 * r:
+            pts_t.append(t0 + win / 2); pts_o.append(o0 + (q - r) / fr)
+    if len(pts_t) < 3:
+        return off
+    pts_t, pts_o = np.array(pts_t), np.array(pts_o)
+    # Most re-recordings hold one steady tempo, so the onset-refined points should sit on a line
+    # (constant delay + small speed difference). Fit it robustly and use it wherever the chord
+    # path agrees with it; keep the local fit only where the karaoke is edited (path leaves the line).
+    i, j = np.triu_indices(len(pts_t), 1)
+    slope = float(np.median((pts_o[j] - pts_o[i]) / (pts_t[j] - pts_t[i] + 1e-9)))
+    icpt = float(np.median(pts_o - slope * pts_t))
+    inl = np.abs(pts_o - (icpt + slope * pts_t)) < 0.06
+    if inl.sum() >= 3:
+        slope, icpt = np.polyfit(pts_t[inl], pts_o[inl], 1)
+    line = icpt + slope * t_orig
+    corr = pts_o - np.interp(pts_t, t_orig, off)
+    sm = np.array([np.median(corr[max(0, q - 2):q + 3]) for q in range(len(corr))])
+    local = off + np.interp(t_orig, pts_t, sm)
+    if inl.mean() < 0.5:
+        return local
+    on_line = np.abs(off - line) < 0.4
+    return np.where(on_line, line, local)
+
+
+def map_contour(c, t_orig, t_kara, start_sec):
+    """Resample a contour from the original's timeline onto the karaoke's, frame i at
+    start_sec + i*hop in the karaoke. Outside the aligned span the edge offsets carry on."""
+    hop = c['hopSec']
+    end_k = t_kara[-1] + (len(c['midi']) * hop - t_orig[-1])
+    n = int(np.ceil((end_k - start_sec) / hop))
+    tk = start_sec + np.arange(n) * hop
+    to = np.interp(tk, t_kara, t_orig, left=np.nan, right=np.nan)
+    lo, hi = tk < t_kara[0], tk > t_kara[-1]
+    to[lo] = tk[lo] - (t_kara[0] - t_orig[0])
+    to[hi] = tk[hi] - (t_kara[-1] - t_orig[-1])
+    idx = np.round(to / hop).astype(int)
+    ok = (idx >= 0) & (idx < len(c['midi']))
+    midi = [c['midi'][q] if g else None for q, g in zip(idx, ok)]
+    db = [c['db'][q] if g else None for q, g in zip(idx, ok)]
+    return {'hopSec': hop, 'midi': midi, 'db': db}
+
+
 def key_shift(orig_mono, kara_mono):
     """Semitone shift that best maps karaoke chroma onto the original's (0 = same key)."""
     def chroma(x):
@@ -270,15 +435,24 @@ def warp(kara, offsets_at, n_out):
 
 
 # ---------------------------------------------------------------- demucs fallback
-def demucs_vocal(path, cache):
-    if not shutil.which('demucs') and subprocess.run([sys.executable, '-c', 'import demucs'],
-                                                      capture_output=True).returncode != 0:
-        return None
+def demucs_stems(path, cache):
+    """(vocals mono, accompaniment mono) from Demucs, reusing an earlier run's files; None if unavailable."""
     out = os.path.join(cache, 'demucs')
-    subprocess.run([sys.executable, '-m', 'demucs', '--two-stems', 'vocals', '-n', 'htdemucs', '-o', out, path],
-                   check=True)
     stem = os.path.splitext(os.path.basename(path))[0]
-    return load(os.path.join(out, 'htdemucs', stem, 'vocals.wav')).mean(1)
+    d = os.path.join(out, 'htdemucs', stem)
+    voc, acc = os.path.join(d, 'vocals.wav'), os.path.join(d, 'no_vocals.wav')
+    if not (os.path.exists(voc) and os.path.exists(acc)):
+        if not shutil.which('demucs') and subprocess.run([sys.executable, '-c', 'import demucs'],
+                                                          capture_output=True).returncode != 0:
+            return None
+        subprocess.run([sys.executable, '-m', 'demucs', '--two-stems', 'vocals', '-n', 'htdemucs', '-o', out, path],
+                       check=True)
+    return load(voc).mean(1), load(acc).mean(1)
+
+
+def demucs_vocal(path, cache):
+    st = demucs_stems(path, cache)
+    return None if st is None else st[0]
 
 
 # ---------------------------------------------------------------- contour
@@ -317,6 +491,9 @@ def build(args):
         hint = None if user_offset is None else int(round(user_offset * SR))
         lag, rows = align(orig_mono, kara_mono, hint)
         offsets_at, info = fit_offsets(rows, lag)
+        same_master = info['matchStrength'] >= 0.3 and info['inlierChunks'] >= 0.5 * max(1, len(rows))
+        if not same_master and args.method != 'subtract':
+            return build_rerecording(args, orig_path, orig_mono, kara_mono, user_offset, info, log)
         if hint is not None:
             if info['matchStrength'] < 0.15:
                 # Different recordings: the waveform can't be trusted, the ear can.
@@ -384,6 +561,50 @@ def build(args):
         'hopSec': c['hopSec'],
         'method': method,
         'diagnostics': diag,
+        'midi': c['midi'],
+        'db': c['db'],
+    }
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    with open(args.out, 'w') as f:
+        json.dump(pack, f, separators=(',', ':'))
+    log(f'Wrote {args.out}')
+    add_to_index(args.out, pack)
+    return pack
+
+
+def build_rerecording(args, orig_path, orig_mono, kara_mono, user_offset, wave_info, log):
+    """Karaoke is its own recording: take the vocal from Demucs and line it up by chords."""
+    log(f'Waveforms don\'t match (match {wave_info["matchStrength"]:.2f}, {wave_info["inlierChunks"]} chunks agree): '
+        'treating the karaoke as a re-recording.')
+    stems = demucs_stems(orig_path, args.cache)
+    if stems is None:
+        sys.exit('This karaoke is a re-recording, so the vocal needs Demucs: pip install demucs')
+    vocal, accomp = stems
+    # Line the karaoke up with the original's instrumental stem: same parts, no singing in the way.
+    t_orig, t_kara, info = chroma_align(accomp, kara_mono, log)
+    start = float(info['offsetSec'])  # original's 0:00 in karaoke seconds (edge offset)
+    if user_offset is not None and abs(start - user_offset) > 0.5:
+        log(f'Note: your offset {user_offset:.2f}s differs from the chord alignment ({start:.2f}s); using the alignment.')
+    diag = {'alignment': 'chords', 'waveMatch': wave_info['matchStrength'], **info, 'subtraction': 'skipped'}
+    log(f'Alignment: original t=0 is at {start:.3f}s in the karaoke track; speed {info.get("speedPpm", 0) / 1e4:+.2f}%')
+    write_wav(os.path.join(args.cache, 'vocal_preview.wav'), vocal)
+    c = contour(vocal)
+    voiced = sum(m is not None for m in c['midi']) / max(1, len(c['midi']))
+    diag['voicedFraction'] = round(voiced, 2)
+    c = map_contour(c, t_orig, t_kara, start)
+    log(f'Pitch contour: {len(c["midi"])} frames, {voiced:.0%} voiced, mapped onto the karaoke timing')
+    step = max(1, len(t_orig) // 600)
+    pack = {
+        'version': 1,
+        'title': args.title,
+        'youtubeId': youtube_id(args.karaoke),
+        'originalId': youtube_id(args.original),
+        'startSec': round(start, 3),
+        'hopSec': c['hopSec'],
+        'method': 'demucs',
+        'diagnostics': diag,
+        # [karaoke s, original s] pairs, so the app's sync check can follow tempo differences
+        'syncMap': [[round(float(a), 3), round(float(b), 3)] for a, b in zip(t_kara[::step], t_orig[::step])],
         'midi': c['midi'],
         'db': c['db'],
     }

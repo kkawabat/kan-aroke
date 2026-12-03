@@ -59,21 +59,21 @@ def main():
                 original=f'https://www.youtube.com/watch?v={preset["original"]}',
                 karaoke=f'https://www.youtube.com/watch?v={preset["karaoke"]}',
                 play='karaoke', method=args.method, title=title, out=out,
-                offset=preset.get('offset'), cache=os.path.join(REPO, '.cache', slug(title))))
+                offset=None, cache=os.path.join(REPO, '.cache', slug(title))))
             preset['offset'] = round(pack['startSec'], 3)
             d = pack['diagnostics']
-            results.append((title, 'ok', pack['startSec'], pack['method'], d.get('subtraction', '-'),
-                            d.get('leakDb', '-'), d.get('voicedFraction', '-')))
+            results.append((title, 'ok', pack['startSec'], pack['method'] + ('/chords' if d.get('alignment') == 'chords' else ''),
+                            d.get('chordMatch', d.get('subtraction', '-')), d.get('keyShift', '-'), d.get('voicedFraction', '-')))
         except Exception as e:  # keep going with the other songs
             traceback.print_exc()
             results.append((title, f'FAILED: {e}', None, None, None, None, None))
         with open(presets_path, 'w') as f:  # save offsets as we go
             f.write('[\n' + ',\n'.join('  ' + json.dumps(x, ensure_ascii=False) for x in presets) + '\n]\n')
 
-    print('\nSong'.ljust(52), 'status  offset  method    subtraction  leak dB  voiced')
+    print('\nSong'.ljust(52), 'status  offset  method          match/subtr  key  voiced')
     for t, st, off, m, sub, leak, v in results:
         print(t[:50].ljust(51), st[:7].ljust(7), f'{off:6.2f}' if off is not None else '     -',
-              str(m).ljust(9), str(sub).ljust(12), str(leak).rjust(7), str(v).rjust(7))
+              str(m).ljust(15), str(sub).ljust(12), str(leak).rjust(4), str(v).rjust(7))
     print('\nListen to .cache/<song>/vocal_preview.wav for any song whose score feels off.')
 
 
